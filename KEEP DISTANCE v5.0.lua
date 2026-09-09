@@ -191,17 +191,17 @@ local GUARD = {
 
 -- ════════════ SUPER DETECCIÓN (alta velocidad + invisibles + anti falso positivo) ════════════
 local DETECT = {
-    PREDICT_TIME  = 0.10,   -- s base de anticipación por velocidad
-    PREDICT_ADAPT = 0.22,   -- s EXTRA cuando alguien te cierra rápido (predicción adaptativa)
-    PREDICT_CLOSE = 120,    -- studs/s de cierre = anticipación máxima
-    PREDICT_MAX   = 60,     -- studs máx de extrapolación (anti-fling: no perseguir fantasmas)
-    HOLD_TIME     = 3.0,    -- ★ v7.1: 1.5→3.0 · aguantamos más al invisible que parpadea largo
-    GHOST_MAX     = 0.6,    -- ★ v7.1: 0.35→0.6 · extrapolamos su rumbo el doble de tiempo
+    PREDICT_TIME  = 0.18,   -- ★ v8.1: 0.10→0.18 · anticipación base más agresiva
+    PREDICT_ADAPT = 0.35,   -- ★ v8.1: 0.22→0.35 · más anticipación contra cierre rápido
+    PREDICT_CLOSE = 100,    -- ★ v8.1: 120→100 · la adaptativa escala antes (más sensible)
+    PREDICT_MAX   = 90,     -- ★ v8.1: 60→90 · extrapolación más larga (cubre speed hackers)
+    HOLD_TIME     = 4.5,    -- ★ v8.1: 3.0→4.5 · invisibles: los rastrea mucho más tiempo
+    GHOST_MAX     = 1.0,    -- ★ v8.1: 0.6→1.0 · extrapola el fantasma el doble de tiempo
     USE_PIVOT     = true,   -- fallback GetPivot() si no hay ninguna parte localizable
     DEEP_SCAN     = true,   -- buscar CUALQUIER BasePart si no hay HRP/Head (cazar partes ocultas)
     SKIP_DEAD     = true,   -- ignorar personajes muertos (falso positivo puro)
-    VEL_EST_MAX   = 400,    -- tope de la velocidad estimada por diferencia (anti-teleport)
-    VEL_SAMPLE    = 1/30,   -- ★ v8.0: cada cuánto se refresca la muestra base de velocidad.
+    VEL_EST_MAX   = 500,    -- ★ v8.1: 400→500 · acepta estimaciones más altas antes de descartar
+    VEL_SAMPLE    = 1/45,   -- ★ v8.1: 1/30→1/45 · refresca la velocidad más seguido
                             -- v7.x comparaba contra el frame anterior con un mínimo de
                             -- 1/120 s: a 144fps el dt de frame (0.0069) nunca lo alcanzaba
                             -- y la estimación quedaba muerta. Con muestra propia, el fps
@@ -218,39 +218,30 @@ local DETECT = {
     VERT_UP_SOFT   = 25,    -- ★ v8.0: hasta acá, alguien arriba cuenta como si estuviera a tu nivel
     VERT_UP        = 250,   -- techo de existencia: más arriba, ni se trackea
     ORPHAN_SCAN    = true,  -- ★ v7.1: si plr.Character = nil (cheat que reparenta) lo buscamos en Workspace
-    SCAN_MARGIN    = 80,    -- ★ v8.0: studs de colchón del recorte espacial (predicción + look-ahead)
+    SCAN_MARGIN    = 130,   -- ★ v8.1: 80→130 · recorte espacial más amplio (detecta antes)
 }
 
 -- ════════════ BLINDAJE DE CONTACTO (nunca tocar a nadie) ════════════
 local CONTACT = {
-    HARD_R   = 6,     -- ★ SUELO DURO: nadie puede estar más cerca. Se hace cumplir SIEMPRE.
-                      -- ★ v8.0: se mide en 3D REAL. Alguien 6 studs por encima ya no te
-                      -- empuja (no te toca); a tu lado, se comporta igual que siempre.
-    BUFFER   = 1.5,   -- margen extra al salir (evita rebotar en el borde exacto)
-    MAX_STEP = 16,    -- studs máx de UN empujón del blindaje. Ojo: esto NO es velocidad y
-                      -- por eso no se escala por dt — es una corrección de posición
-                      -- ("cuánto me falta para salir"), que es geométrica y ya se
-                      -- auto-limita: en cuanto sales, deja de dispararse.
-    ESCAPE_V = 960,   -- studs/s a los que puede llegar la evasión con urgencia máxima
-                      -- (= el viejo 16/frame × 60: lo que evita que un corredor te alcance)
-    PANIC_R  = 10,    -- desde aquí la reacción del cerebro se acelera (no mueve por sí solo)
-    PROBES   = 8,     -- resolución de la búsqueda del paso mínimo para salir
+    HARD_R   = 10,    -- ★ v8.1: 6→10 · SUELO DURO más amplio: nadie llega tan cerca
+                      -- ★ v8.0: se mide en 3D REAL.
+    BUFFER   = 2.5,   -- ★ v8.1: 1.5→2.5 · más margen al salir (anti-rebote más holgado)
+    MAX_STEP = 22,    -- ★ v8.1: 16→22 · empujón más fuerte contra speed hackers
+    ESCAPE_V = 1500,  -- ★ v8.1: 960→1500 · evasión de emergencia mucho más rápida
+    PANIC_R  = 18,    -- ★ v8.1: 10→18 · el cerebro acelera antes (más margen de reacción)
+    PROBES   = 12,    -- ★ v8.1: 8→12 · mejor resolución del paso mínimo de escape
 }
 
 -- ════════════ CEREBRO DE ESCAPE (elige ruta, no solo empuja) ════════════
 local SMART = {
     DIRS         = 16,    -- direcciones candidatas alrededor tuyo
-    LOOK_MAX     = 40,    -- ★ v8.0: studs máx de proyección de TU ruta al puntuarla.
-                          -- v7.x usaba LOOK_MULT=4 pasos (≈0.07s) mientras proyectaba a
-                          -- los otros 0.35s: las dos mitades del scoring hablaban de
-                          -- instantes distintos. Ahora `look` manda y el horizonte se
-                          -- deriva de él (look/velocidad), así ambos miran el mismo momento.
-    HORIZON      = 0.35,  -- s de futuro deseados (recortados por LOOK_MAX si vas muy rápido)
+    LOOK_MAX     = 55,    -- ★ v8.1: 40→55 · mira más lejos al puntuar rutas
+    HORIZON      = 0.45,  -- ★ v8.1: 0.35→0.45 · horizonte de predicción más amplio
     SEED_W       = 3,     -- bonus a la dirección natural de repulsión
     SMOOTH_W     = 2.5,   -- bonus a mantener el rumbo anterior (anti-zigzag)
-    WALL_TRIES   = 4,     -- máx raycasts/frame buscando ruta sin pared (perf)
-    EXIT_FACTOR  = 1.15,  -- histéresis: sigue evadiendo hasta safe*este margen
-    STUCK_TIME   = 0.1,   -- ★ v8.0: s sin avanzar -> noclip + re-decidir (era 6 FRAMES:
+    WALL_TRIES   = 6,     -- ★ v8.1: 4→6 · prueba más rutas antes de rendirse
+    EXIT_FACTOR  = 1.25,  -- ★ v8.1: 1.15→1.25 · histéresis más ancha (no titubea)
+    STUCK_TIME   = 0.08,  -- ★ v8.1: 0.1→0.08 · detecta atasco más rápido
                           -- 0.1s a 60fps pero 0.2s a 30fps y 0.04s a 144 → se destrababa
                           -- a destiempo según la máquina)
 }
@@ -261,10 +252,10 @@ local SMART = {
 -- 60fps (55°/frame × 60 = 3300°/s), pero ahora el giro se ve igual a cualquier fps
 -- en vez de ser 2,4× más brusco en un monitor de 144Hz.
 local SMOOTH = {
-    TURN_MAX   = 3300,   -- grados/s de giro máx en calma        (era 55 /frame)
-    TURN_PANIC = 10800,  -- grados/s con urgencia máxima          (era 180 /frame: sin límite práctico)
-    RISE_TAU   = 0.04,   -- s · constante de tiempo al acelerar   (≡ rampa 0.35 /frame @60fps)
-    FALL_TAU   = 0.085,  -- s · constante de tiempo al frenar     (≡ rampa 0.18 /frame @60fps)
+    TURN_MAX   = 4200,   -- ★ v8.1: 3300→4200 · gira más rápido en calma (reacciona antes)
+    TURN_PANIC = 14400,  -- ★ v8.1: 10800→14400 · giro libre más agresivo en emergencia
+    RISE_TAU   = 0.03,   -- ★ v8.1: 0.04→0.03 · acelera más rápido
+    FALL_TAU   = 0.06,   -- ★ v8.1: 0.085→0.06 · frena más rápido (responde al cambio)
 }
 
 -- ════════════ CAPA DE COMPORTAMIENTO (v8.0) ════════════
@@ -275,29 +266,24 @@ local SMOOTH = {
 --   2) INFORMAR: el pre-radio te dice QUÉ es lo que se acerca, no solo cuántos.
 -- Por eso un falso positivo acá es barato: te hace mirar más a alguien, nunca saltar.
 local BEHAV = {
-    SPEED_HI   = 45,    -- studs/s sostenidos = va más rápido de lo humano (walkspeed normal 16)
-    TP_DIST    = 40,    -- studs de salto en un frame = teleport (no lag: el dt se comprueba)
-    STALK_R    = 90,    -- studs dentro de los cuales cuenta como persecución
-    STALK_T    = 2.5,   -- s viniendo derecho a por ti de forma sostenida = te sigue
-    STALK_ALIGN= 0.9,   -- ★ qué tan alineado va su rumbo CONTIGO (0.9 ≈ 25° de tolerancia).
-                        -- Sin esto había falso positivo: cualquiera que camina en línea
-                        -- recta "cierra distancia" durante toda su aproximación, aunque
-                        -- solo vaya a pasar por al lado. Lo que delata al perseguidor es
-                        -- que CORRIGE el rumbo hacia ti: su velocidad te apunta y sigue
-                        -- apuntándote. El que solo cruza pierde la alineación al acercarse.
-    CLOSE_MIN  = 4,     -- studs/s mínimos de cierre para que cuente (ignora el paseo casual)
-    FLY_DROP   = 30,    -- studs sin suelo debajo = vuela
+    SPEED_HI   = 32,    -- ★ v8.1: 45→32 · detecta speed hacks antes (walkspeed normal 16)
+    TP_DIST    = 25,    -- ★ v8.1: 40→25 · teleports más cortos ya se detectan
+    STALK_R    = 140,   -- ★ v8.1: 90→140 · detecta persecución desde más lejos
+    STALK_T    = 1.8,   -- ★ v8.1: 2.5→1.8 · menos tiempo para confirmar que te sigue
+    STALK_ALIGN= 0.85,  -- ★ v8.1: 0.9→0.85 · tolerancia de ángulo más ancha (≈32° en vez de 25°)
+    CLOSE_MIN  = 2,     -- ★ v8.1: 4→2 · cierre más lento ya cuenta como amenaza
+    FLY_DROP   = 25,    -- ★ v8.1: 30→25 · detecta vuelo con menos gap al suelo
     FALL_V     = 25,    -- studs/s de caída: por encima está cayendo, no volando
-    RAY_R      = 110,   -- solo lanzamos rayos de comportamiento a los que estén así de cerca
-    RAY_HZ     = 0.25,  -- s entre rayos POR jugador
-    RAY_BUDGET = 2,     -- ★ máx rayos de comportamiento por FRAME en total (perf: techo duro)
-    FLAG_HOLD  = 1.5,   -- s que un flag se mantiene tras dejar de verse (anti-parpadeo)
+    RAY_R      = 170,   -- ★ v8.1: 110→170 · rayos de comportamiento a más distancia
+    RAY_HZ     = 0.18,  -- ★ v8.1: 0.25→0.18 · rayos más frecuentes por jugador
+    RAY_BUDGET = 4,     -- ★ v8.1: 2→4 · el doble de rayos por frame (cubre más tracks)
+    FLAG_HOLD  = 2.5,   -- ★ v8.1: 1.5→2.5 · los flags duran más (anti-parpadeo robusto)
     -- pesos de prioridad (multiplican la amenaza percibida SOLO en el scoring de rutas)
-    W_NOCLIP   = 0.5,
-    W_STALK    = 0.4,
-    W_TP       = 0.5,
-    W_SPEED    = 0.3,
-    W_FLY      = 0.15,
+    W_NOCLIP   = 0.8,   -- ★ v8.1: 0.5→0.8 · noclipper pesa mucho más en el scoring
+    W_STALK    = 0.7,   -- ★ v8.1: 0.4→0.7 · perseguidor penaliza más las rutas cerca de él
+    W_TP       = 0.8,   -- ★ v8.1: 0.5→0.8 · teleporter = amenaza alta
+    W_SPEED    = 0.5,   -- ★ v8.1: 0.3→0.5 · speed hacker priorizado
+    W_FLY      = 0.3,   -- ★ v8.1: 0.15→0.3 · volador pesa más
 }
 
 -- ════════════ RADIO DE PRE-DETECCIÓN (2º radio · SOLO informa) ════════════
@@ -306,11 +292,11 @@ local BEHAV = {
 -- decisión ya calculada para que la reacción del radio principal sea instantánea.
 local PRE = {
     ENABLED  = true,
-    EXTRA    = 45,    -- studs MÁS ALLÁ del radio principal donde empieza a mirar
-    MIN      = 25,    -- radio mínimo de pre-detección
-    HOLD     = 0.4,   -- s que mantiene el aviso tras salir (anti-parpadeo)
-    ARM_HZ   = 0.12,  -- cada cuánto precalcula la ruta (perf: no cada frame)
-    UI_HZ    = 0.2,   -- cada cuánto puede refrescar el texto (y solo si cambió)
+    EXTRA    = 75,    -- ★ v8.1: 45→75 · ve mucho más lejos (aviso anticipado real)
+    MIN      = 40,    -- ★ v8.1: 25→40 · radio mínimo de pre-detección más amplio
+    HOLD     = 0.6,   -- ★ v8.1: 0.4→0.6 · mantiene el aviso más tiempo (anti-parpadeo)
+    ARM_HZ   = 0.07,  -- ★ v8.1: 0.12→0.07 · precalcula la ruta más seguido
+    UI_HZ    = 0.15,  -- ★ v8.1: 0.2→0.15 · refresca la UI más rápido
 }
 local preOn      = true          -- switch de la UI
 local preAlert   = false         -- ¿hay alguien en el radio de pre-detección?
@@ -2366,4 +2352,4 @@ task.spawn(function()
     end
 end)
 
-print("KEEP DISTANCE v8.0 cargado · SUELO DURO 3D (" .. CONTACT.HARD_R .. " studs · los que vuelan encima ya no te empujan) · movimiento en studs/s (igual en móvil que en PC) · velocidad estimada a cualquier fps · CAPA DE COMPORTAMIENTO (noclip/teleport/te sigue/veloz/vuela: priorizan e informan, nunca mueven) · recorte espacial · ghost " .. DETECT.HOLD_TIME .. "s + huérfanos · filtro vertical asimétrico (abajo " .. DETECT.VERT_DOWN .. ", arriba progresivo desde " .. DETECT.VERT_UP_SOFT .. ") · PRE-DETECCIÓN · Air Walk safe.")
+print("KEEP DISTANCE v8.1 cargado · DETECCIÓN REFORZADA · SUELO DURO 3D (" .. CONTACT.HARD_R .. " studs) · escape " .. CONTACT.ESCAPE_V .. " studs/s · predicción " .. DETECT.PREDICT_TIME .. "+" .. DETECT.PREDICT_ADAPT .. "s · ghost " .. DETECT.HOLD_TIME .. "s · comportamiento RAY×" .. BEHAV.RAY_BUDGET .. " · PRE +" .. PRE.EXTRA .. " studs · Air Walk safe.")
