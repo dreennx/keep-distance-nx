@@ -1,5 +1,5 @@
 -- ═══════════════════════════════════════════════════════════
--- KEEP DISTANCE v8.0 · Núcleo de detección por capas
+-- KEEP DISTANCE v8.2 · Núcleo de detección por capas
 --
 -- ★★ FIX v8.0 — EL FLYER QUE TE EMPUJABA (bug grave de v7.1) ★★
 --   v7.1 subió VERT_UP a 250 para cazar flyers. Efecto secundario: `verticalBias`
@@ -154,24 +154,24 @@ end
 -- lo mismo en vez de correr a mitad y al doble de velocidad respectivamente.
 local MODES = {
     -- More.SAFE_DISTANCE ya NO se usa directo: More sigue el slider del Radio (ver modeSafeDistance).
-    More = { SAFE_DISTANCE = 125, MAX_SPEED = 300 },   -- era MAX_STEP 5   /frame
-    Less = { SAFE_DISTANCE = 8,   MAX_SPEED = 150 },   -- era MAX_STEP 2.5 /frame
+    More = { SAFE_DISTANCE = 125, MAX_SPEED = 720 },   -- ★ v8.2: 300→720 · escapa el doble de rápido
+    Less = { SAFE_DISTANCE = 8,   MAX_SPEED = 300 },   -- ★ v8.2: 150→300 · Less también más rápido
 }
 local GROUND_CHECK = 15
 local WALL_CHECK   = 3
 
 -- Techo del delta-time. Sin esto, un lag spike de 0.5s se traduce en un salto de
 -- 150 studs en un frame (y el guard anti-fling lo leería como un ataque).
-local DT_MAX = 0.08   -- s
+local DT_MAX = 0.05   -- ★ v8.2: 0.08→0.05 · un lag spike no te teletransporta tanto
 
 local ANCHOR = {
     RADIUS      = 125,   -- alcance de More Distance + radio del ancla + círculo azul (unificado)
     RADIUS_MIN  = 5,
-    RADIUS_MAX  = 200,   -- tope del slider
+    RADIUS_MAX  = 350,   -- ★ v8.2: 200→350 · slider llega mucho más lejos
     RADIUS_STEP = 5,
     CLEAR_DIST  = 12,
     DEADZONE    = 0.4,
-    MAX_SPEED   = 300,   -- studs/s (era MAX_STEP 5 /frame)
+    MAX_SPEED   = 720,   -- ★ v8.2: 300→720 · ancla escapa tan rápido como More
 }
 
 -- Distancia de reacción EFECTIVA del modo activo.
@@ -191,10 +191,10 @@ local GUARD = {
 
 -- ════════════ SUPER DETECCIÓN (alta velocidad + invisibles + anti falso positivo) ════════════
 local DETECT = {
-    PREDICT_TIME  = 0.18,   -- ★ v8.1: 0.10→0.18 · anticipación base más agresiva
-    PREDICT_ADAPT = 0.35,   -- ★ v8.1: 0.22→0.35 · más anticipación contra cierre rápido
-    PREDICT_CLOSE = 100,    -- ★ v8.1: 120→100 · la adaptativa escala antes (más sensible)
-    PREDICT_MAX   = 90,     -- ★ v8.1: 60→90 · extrapolación más larga (cubre speed hackers)
+    PREDICT_TIME  = 0.30,   -- ★ v8.2: 0.18→0.30 · anticipación base mucho más agresiva
+    PREDICT_ADAPT = 0.60,   -- ★ v8.2: 0.35→0.60 · cierre rápido = predicción extrema
+    PREDICT_CLOSE = 70,     -- ★ v8.2: 100→70 · la adaptativa escala antes
+    PREDICT_MAX   = 160,    -- ★ v8.2: 90→160 · extrapolación mucho más larga
     HOLD_TIME     = 4.5,    -- ★ v8.1: 3.0→4.5 · invisibles: los rastrea mucho más tiempo
     GHOST_MAX     = 1.0,    -- ★ v8.1: 0.6→1.0 · extrapola el fantasma el doble de tiempo
     USE_PIVOT     = true,   -- fallback GetPivot() si no hay ninguna parte localizable
@@ -218,30 +218,29 @@ local DETECT = {
     VERT_UP_SOFT   = 25,    -- ★ v8.0: hasta acá, alguien arriba cuenta como si estuviera a tu nivel
     VERT_UP        = 250,   -- techo de existencia: más arriba, ni se trackea
     ORPHAN_SCAN    = true,  -- ★ v7.1: si plr.Character = nil (cheat que reparenta) lo buscamos en Workspace
-    SCAN_MARGIN    = 130,   -- ★ v8.1: 80→130 · recorte espacial más amplio (detecta antes)
+    SCAN_MARGIN    = 200,   -- ★ v8.2: 130→200 · recorte espacial mucho más amplio
 }
 
 -- ════════════ BLINDAJE DE CONTACTO (nunca tocar a nadie) ════════════
 local CONTACT = {
-    HARD_R   = 10,    -- ★ v8.1: 6→10 · SUELO DURO más amplio: nadie llega tan cerca
-                      -- ★ v8.0: se mide en 3D REAL.
-    BUFFER   = 2.5,   -- ★ v8.1: 1.5→2.5 · más margen al salir (anti-rebote más holgado)
-    MAX_STEP = 22,    -- ★ v8.1: 16→22 · empujón más fuerte contra speed hackers
-    ESCAPE_V = 1500,  -- ★ v8.1: 960→1500 · evasión de emergencia mucho más rápida
-    PANIC_R  = 18,    -- ★ v8.1: 10→18 · el cerebro acelera antes (más margen de reacción)
-    PROBES   = 12,    -- ★ v8.1: 8→12 · mejor resolución del paso mínimo de escape
+    HARD_R   = 16,    -- ★ v8.2: 10→16 · SUELO DURO: nadie llega tan cerca JAMÁS
+    BUFFER   = 5,     -- ★ v8.2: 2.5→5 · margen enorme al salir (anti-rebote brutal)
+    MAX_STEP = 50,    -- ★ v8.2: 22→50 · empujón devastador contra speed/tp hackers
+    ESCAPE_V = 3600,  -- ★ v8.2: 1500→3600 · evasión de emergencia = teletransporte
+    PANIC_R  = 0,     -- ★ v8.2: 18→0 · DINÁMICO: se calcula en el cerebro según safeD
+    PROBES   = 16,    -- ★ v8.2: 12→16 · resolución máxima del paso de escape
 }
 
 -- ════════════ CEREBRO DE ESCAPE (elige ruta, no solo empuja) ════════════
 local SMART = {
-    DIRS         = 16,    -- direcciones candidatas alrededor tuyo
-    LOOK_MAX     = 55,    -- ★ v8.1: 40→55 · mira más lejos al puntuar rutas
-    HORIZON      = 0.45,  -- ★ v8.1: 0.35→0.45 · horizonte de predicción más amplio
+    DIRS         = 24,    -- ★ v8.2: 16→24 · más resolución angular (mejor ruta)
+    LOOK_MAX     = 90,    -- ★ v8.2: 55→90 · mira mucho más lejos al puntuar rutas
+    HORIZON      = 0.55,  -- ★ v8.2: 0.45→0.55 · horizonte de predicción más amplio
     SEED_W       = 3,     -- bonus a la dirección natural de repulsión
-    SMOOTH_W     = 2.5,   -- bonus a mantener el rumbo anterior (anti-zigzag)
-    WALL_TRIES   = 6,     -- ★ v8.1: 4→6 · prueba más rutas antes de rendirse
-    EXIT_FACTOR  = 1.25,  -- ★ v8.1: 1.15→1.25 · histéresis más ancha (no titubea)
-    STUCK_TIME   = 0.08,  -- ★ v8.1: 0.1→0.08 · detecta atasco más rápido
+    SMOOTH_W     = 2.0,   -- ★ v8.2: 2.5→2.0 · menos inercia = reacciona más rápido
+    WALL_TRIES   = 8,     -- ★ v8.2: 6→8 · prueba más rutas antes de rendirse
+    EXIT_FACTOR  = 1.40,  -- ★ v8.2: 1.25→1.40 · histéresis MUY ancha (no titubea)
+    STUCK_TIME   = 0.05,  -- ★ v8.2: 0.08→0.05 · detecta atasco instantáneo
                           -- 0.1s a 60fps pero 0.2s a 30fps y 0.04s a 144 → se destrababa
                           -- a destiempo según la máquina)
 }
@@ -252,10 +251,10 @@ local SMART = {
 -- 60fps (55°/frame × 60 = 3300°/s), pero ahora el giro se ve igual a cualquier fps
 -- en vez de ser 2,4× más brusco en un monitor de 144Hz.
 local SMOOTH = {
-    TURN_MAX   = 4200,   -- ★ v8.1: 3300→4200 · gira más rápido en calma (reacciona antes)
-    TURN_PANIC = 14400,  -- ★ v8.1: 10800→14400 · giro libre más agresivo en emergencia
-    RISE_TAU   = 0.03,   -- ★ v8.1: 0.04→0.03 · acelera más rápido
-    FALL_TAU   = 0.06,   -- ★ v8.1: 0.085→0.06 · frena más rápido (responde al cambio)
+    TURN_MAX   = 7200,   -- ★ v8.2: 4200→7200 · giro libre siempre (reacción inmediata)
+    TURN_PANIC = 21600,  -- ★ v8.2: 14400→21600 · giro instantáneo en emergencia
+    RISE_TAU   = 0.008,  -- ★ v8.2: 0.03→0.008 · aceleración casi instantánea
+    FALL_TAU   = 0.03,   -- ★ v8.2: 0.06→0.03 · frenado el doble de rápido
 }
 
 -- ════════════ CAPA DE COMPORTAMIENTO (v8.0) ════════════
@@ -268,13 +267,13 @@ local SMOOTH = {
 local BEHAV = {
     SPEED_HI   = 32,    -- ★ v8.1: 45→32 · detecta speed hacks antes (walkspeed normal 16)
     TP_DIST    = 25,    -- ★ v8.1: 40→25 · teleports más cortos ya se detectan
-    STALK_R    = 140,   -- ★ v8.1: 90→140 · detecta persecución desde más lejos
+    STALK_R    = 250,   -- ★ v8.2: 140→250 · detecta persecución desde mucho más lejos
     STALK_T    = 1.8,   -- ★ v8.1: 2.5→1.8 · menos tiempo para confirmar que te sigue
     STALK_ALIGN= 0.85,  -- ★ v8.1: 0.9→0.85 · tolerancia de ángulo más ancha (≈32° en vez de 25°)
     CLOSE_MIN  = 2,     -- ★ v8.1: 4→2 · cierre más lento ya cuenta como amenaza
     FLY_DROP   = 25,    -- ★ v8.1: 30→25 · detecta vuelo con menos gap al suelo
     FALL_V     = 25,    -- studs/s de caída: por encima está cayendo, no volando
-    RAY_R      = 170,   -- ★ v8.1: 110→170 · rayos de comportamiento a más distancia
+    RAY_R      = 280,   -- ★ v8.2: 170→280 · rayos de comportamiento a mucha más distancia
     RAY_HZ     = 0.18,  -- ★ v8.1: 0.25→0.18 · rayos más frecuentes por jugador
     RAY_BUDGET = 4,     -- ★ v8.1: 2→4 · el doble de rayos por frame (cubre más tracks)
     FLAG_HOLD  = 2.5,   -- ★ v8.1: 1.5→2.5 · los flags duran más (anti-parpadeo robusto)
@@ -292,8 +291,8 @@ local BEHAV = {
 -- decisión ya calculada para que la reacción del radio principal sea instantánea.
 local PRE = {
     ENABLED  = true,
-    EXTRA    = 75,    -- ★ v8.1: 45→75 · ve mucho más lejos (aviso anticipado real)
-    MIN      = 40,    -- ★ v8.1: 25→40 · radio mínimo de pre-detección más amplio
+    EXTRA    = 120,   -- ★ v8.2: 75→120 · ve MUCHO más lejos (aviso ultra anticipado)
+    MIN      = 60,    -- ★ v8.2: 40→60 · radio mínimo de pre-detección más amplio
     HOLD     = 0.6,   -- ★ v8.1: 0.4→0.6 · mantiene el aviso más tiempo (anti-parpadeo)
     ARM_HZ   = 0.07,  -- ★ v8.1: 0.12→0.07 · precalcula la ruta más seguido
     UI_HZ    = 0.15,  -- ★ v8.1: 0.2→0.15 · refresca la UI más rápido
@@ -1273,12 +1272,14 @@ local function mainHeartbeat(dtRaw)
         if not evading and preparedDir then lastEscapeDir = preparedDir end
         evading = true
 
-        -- ★ urgencia 0..1: 0 = te vigilo tranquilo, 1 = te tengo encima.
-        -- Escala reacción, paso y libertad de giro. Aquí muere el "movimiento brusco":
-        -- solo es brusco cuando la alternativa es que te toquen.
-        -- El umbral es RELATIVO al modo: en "Less" (safe 8) estar a 7 studs es lo que
-        -- pediste, no una emergencia — si el pánico fuera fijo en 10, Less daría saltos.
-        local panicAt = math.max(CONTACT.HARD_R + 1, math.min(CONTACT.PANIC_R, safeD * 0.6))
+        -- ★★ v8.2 · URGENCIA DINÁMICA: escala con el radio de protección.
+        -- El bug de v8.0-v8.1: PANIC_R fijo en 18 studs. Con radio=200, la urgencia
+        -- era 0 entre 200 y 18 studs → te movías a velocidad baja el 91% del recorrido.
+        -- Un speed hacker cerraba esa distancia sin que el script acelerara jamás.
+        -- FIX: panicAt = 35% del radio de seguridad (mínimo HARD_R+1). Con radio=200
+        -- el pánico arranca a 70 studs; con radio=350 arranca a 122. "Less" (safe=8)
+        -- sigue siendo panicAt=5 → nunca da saltos innecesarios.
+        local panicAt = math.max(CONTACT.HARD_R + 1, safeD * 0.35)
         local urgency = math.clamp(
             (panicAt - nearest) / math.max(panicAt - CONTACT.HARD_R, 0.1), 0, 1)
 
@@ -1292,17 +1293,18 @@ local function mainHeartbeat(dtRaw)
             end
         end
 
-        -- velocidad deseada: aunque la repulsión se cancele (flanqueado) hay que moverse.
-        -- MIN_V (21 studs/s) es el viejo mínimo de 0.35 studs/frame a 60fps.
-        local MIN_V = 21
+        -- ★★ v8.2 · VELOCIDAD MÍNIMA DINÁMICA: con radio=200, MIN_V=21 es ridículo.
+        -- La velocidad base ahora escala: mínimo 40% de MAX_SPEED cuando alguien
+        -- entró en tu radio. Así con More a 720 el piso es 288 studs/s (antes 21).
+        local MIN_V = math.max(21, config.MAX_SPEED * 0.4)
         local wantSpeed = math.min(totalPush.Magnitude, config.MAX_SPEED)
         if wantSpeed < MIN_V then
             wantSpeed = math.max(MIN_V, (1 - nearest / trigger) * config.MAX_SPEED)
         end
-        -- con urgencia alta la velocidad puede pasarse del MAX_SPEED del modo: es lo que
-        -- evita que un corredor más rápido que tú te alcance.
+        -- ★★ v8.2: la urgencia escala LINEALMENTE (antes cuadrática: urgency^2).
+        -- Con cuadrática, urgencia 0.5 solo daba 25% de boost. Ahora da 50%.
         if urgency > 0 then
-            wantSpeed = wantSpeed + (CONTACT.ESCAPE_V - wantSpeed) * (urgency * urgency)
+            wantSpeed = wantSpeed + (CONTACT.ESCAPE_V - wantSpeed) * urgency
         end
 
         -- ★ rampa: acelera y frena progresivo (nada de saltos de 0 a full de golpe).
