@@ -1,5 +1,5 @@
 -- ═══════════════════════════════════════════════════════════
--- KEEP DISTANCE v8.2 · Núcleo de detección por capas
+-- KEEP DISTANCE v8.3 · Núcleo de detección por capas + ESCAPE VERTICAL 3D
 --
 -- ★★ FIX v8.0 — EL FLYER QUE TE EMPUJABA (bug grave de v7.1) ★★
 --   v7.1 subió VERT_UP a 250 para cazar flyers. Efecto secundario: `verticalBias`
@@ -46,10 +46,25 @@
 --   En v7.x tu posición se proyectaba ~4 frames (0.07s) pero la de los otros 0.35s:
 --   las dos mitades del scoring comparaban momentos distintos.
 --
+-- ★★ NUEVO v8.3 — ESCAPE VERTICAL COMPLETO ★★
+--   v8.2 y todas las versiones anteriores: movimiento 100% HORIZONTAL. Alguien
+--   cayendo sobre tu cabeza (dive-bomb) o subiendo desde abajo solo generaba
+--   evasión en XZ. Si estaba justo encima o debajo, la repulsión horizontal era
+--   ~0 y NO HACÍAS NADA.
+--   v8.3 añade:
+--     · computeVerticalEscape(): fuerza Y independiente, escala con la proporción
+--       vertical de la amenaza. 100% vertical = escape Y puro.
+--     · Se aplica en TODAS las capas: suelo duro, ancla, y cerebro de escape.
+--     · verticalBias() ahora penaliza 10× MENOS: amenazas verticales se detectan
+--       a peso casi completo (BIAS_MULT=0.10, BIAS_BELOW=30 vs 400 de v8.2).
+--     · Umbrales relajados: VERT_DOWN 28→100, VERT_UP_SOFT 25→120, VERT_UP 250→500.
+--     · Pre-detección etiqueta amenazas verticales: "↑ARRIBA" / "↓ABAJO".
+--     · Velocidades: VERT.ESCAPE_V=1800 (normal), VERT.PANIC_V=3600 (emergencia).
+--
 -- Base heredada (intacta): UI glass NX + blindaje + watchdog + sessionAlive ·
 -- ZIndexBehavior=Sibling (v6.5) · colores sólidos (v6.3) · tope TCPA (v7.0) ·
 -- ghost de invisibles + caza-huérfanos (v7.1) · fix regreso al ancla (v7.2) ·
--- SIN SALTO (Air Walk safe) · el pre-radio SOLO informa.
+-- el pre-radio SOLO informa.
 -- ═══════════════════════════════════════════════════════════
 
 local Players          = game:GetService("Players")
@@ -213,10 +228,10 @@ local DETECT = {
     -- distancia se mide en XZ, un flyer 100 studs sobre tu cabeza medía 0 studs y
     -- disparaba el suelo duro. Ahora la altura pesa PROGRESIVO (1:1 desde
     -- VERT_UP_SOFT): el que se cierne sobre ti cuenta, el que pasa alto no.
-    VERT_DOWN      = 28,    -- studs POR DEBAJO tuyo a partir de los cuales dejan de ser amenaza (Air Walk)
-    VERT_DOWN_FADE = 10,    -- desvanecido suave del filtro de abajo (sin parpadeo al subir/bajar)
-    VERT_UP_SOFT   = 25,    -- ★ v8.0: hasta acá, alguien arriba cuenta como si estuviera a tu nivel
-    VERT_UP        = 250,   -- techo de existencia: más arriba, ni se trackea
+    VERT_DOWN      = 100,   -- ★ v8.3: 28→100 · reacciona a gente MUY por debajo (antes ignoraba desde 28)
+    VERT_DOWN_FADE = 30,    -- ★ v8.3: 10→30 · fade más gradual
+    VERT_UP_SOFT   = 120,   -- ★ v8.3: 25→120 · gente arriba cuenta a peso COMPLETO hasta 120 studs
+    VERT_UP        = 500,   -- ★ v8.3: 250→500 · trackea hasta 500 studs de altura
     ORPHAN_SCAN    = true,  -- ★ v7.1: si plr.Character = nil (cheat que reparenta) lo buscamos en Workspace
     SCAN_MARGIN    = 200,   -- ★ v8.2: 130→200 · recorte espacial mucho más amplio
 }
@@ -255,6 +270,22 @@ local SMOOTH = {
     TURN_PANIC = 21600,  -- ★ v8.2: 14400→21600 · giro instantáneo en emergencia
     RISE_TAU   = 0.008,  -- ★ v8.2: 0.03→0.008 · aceleración casi instantánea
     FALL_TAU   = 0.03,   -- ★ v8.2: 0.06→0.03 · frenado el doble de rápido
+}
+
+-- ════════════ ESCAPE VERTICAL 3D (v8.3) ════════════
+-- ★★ NUEVO v8.3 — REACCIÓN VERTICAL COMPLETA ★★
+-- v8.2 y anteriores: movimiento 100% HORIZONTAL. Alguien cayendo sobre tu cabeza
+-- o subiendo desde abajo solo generaba evasión en XZ, nunca en Y. Si la amenaza
+-- era puramente vertical (justo encima/debajo), la repulsión XZ era ~0 y no hacías
+-- NADA. Ahora el escape tiene componente Y independiente: si la amenaza viene de
+-- arriba, bajas (o subes si viene de abajo). La fuerza escala con la proporción
+-- vertical de la amenaza: 100% vertical = escape Y puro, 50/50 = escape mixto.
+local VERT = {
+    ESCAPE_V    = 1800,   -- studs/s de escape vertical (al máximo: huida devastadora)
+    PANIC_V     = 3600,   -- studs/s en emergencia (suelo duro vertical)
+    THRESHOLD   = 0.25,   -- ratio |dy|/dist3D para activar escape vertical (0.25 = 15°)
+    BIAS_MULT   = 0.10,   -- ★ v8.3: la altura penaliza 10× menos que en v8.2
+    BIAS_BELOW  = 30,     -- ★ v8.3: penalización máxima por estar debajo (era 400 implícito)
 }
 
 -- ════════════ CAPA DE COMPORTAMIENTO (v8.0) ════════════
@@ -657,15 +688,18 @@ end
 --     El corte a nil en VERT_UP ya no da salto: a esa altura el bias (225) lo dejó
 --     fuera de cualquier radio hace rato.
 local function verticalBias(dy)
+    -- ★★ v8.3: bias DRÁSTICAMENTE reducido. La altura ya casi no añade distancia
+    -- ficticia → las amenazas verticales se detectan a peso (casi) completo.
+    -- El escape vertical (computeVerticalEscape) se encarga de la huida en Y.
     if dy >= 0 then
         if dy >= DETECT.VERT_UP then return nil end
-        return math.max(0, dy - DETECT.VERT_UP_SOFT)
+        return math.max(0, dy - DETECT.VERT_UP_SOFT) * VERT.BIAS_MULT
     end
     local ady  = -dy
     local soft = DETECT.VERT_DOWN - DETECT.VERT_DOWN_FADE
     if ady <= soft then return 0 end
     if ady >= DETECT.VERT_DOWN then return nil end
-    return ((ady - soft) / DETECT.VERT_DOWN_FADE) * 400
+    return ((ady - soft) / DETECT.VERT_DOWN_FADE) * VERT.BIAS_BELOW
 end
 
 -- ════════════ CAPA DE COMPORTAMIENTO (v8.0) ════════════
@@ -728,9 +762,23 @@ local function updateBehavior(tr, raw, vel, myPos, dt, now, jumped)
 end
 
 -- Etiqueta corta del comportamiento, para el pre-radio. Solo texto: no mueve nada.
-local function describeFlags(o)
+local function describeFlags(o, myPos)
     if o.ghost then return "invisible" end
     local f = o.flags
+    -- ★ v8.3: detectar amenaza vertical y etiquetarla
+    if myPos then
+        local dy = o.p.Y - myPos.Y
+        local d3D = (o.p - myPos).Magnitude
+        if d3D > 0.1 then
+            local vertRatio = math.abs(dy) / d3D
+            if vertRatio > 0.6 then
+                local vertTag = (dy > 0) and "↑ARRIBA" or "↓ABAJO"
+                if f and f.noclip then return vertTag .. "+noclip" end
+                if f and f.flying then return vertTag .. "+vuela" end
+                return vertTag
+            end
+        end
+    end
     if not f then return nil end
     if f.noclip   then return "noclip"   end
     if f.teleport then return "teleport" end
@@ -859,10 +907,36 @@ local function pathClear(pos, direction)
     return ray == nil
 end
 
--- Movimiento v4.5: HORIZONTAL PURO. Conserva tu Y siempre (Air Walk).
--- Nunca pega al piso => NUNCA salta. Nunca cancela por falta de suelo.
-local function resolveMove(myPos, pushVec)
-    return myPos + pushVec, myPos.Y
+-- Movimiento v4.5: HORIZONTAL + VERTICAL OPCIONAL (v8.3).
+-- Sin vertY: conserva tu Y (Air Walk safe, como siempre).
+-- Con vertY: aplica el escape vertical calculado por computeVerticalEscape.
+local function resolveMove(myPos, pushVec, vertY)
+    return myPos + pushVec, (vertY ~= nil) and vertY or myPos.Y
+end
+
+-- ★★ v8.3 · ESCAPE VERTICAL: calcula el offset Y cuando la amenaza viene de arriba/abajo.
+-- Fuerza INDEPENDIENTE del escape horizontal: no reemplaza la ruta XZ, la complementa.
+-- · Si alguien cae sobre ti: bajas (o subes si estás debajo).
+-- · La fuerza escala con la proporción vertical de la amenaza: amenaza 100% vertical
+--   genera escape Y puro; amenaza diagonal genera escape Y parcial.
+-- · Urgencia máxima: cuanto más cerca, más rápido el escape vertical.
+-- `safeD` = radio de detección activo. `escapeV` = velocidad vertical máxima (studs/s).
+local function computeVerticalEscape(myPos, safeD, dt, escapeV)
+    local vertForce = 0
+    for _, o in ipairs(_others) do
+        local off = myPos - o.p
+        local d3D = off.Magnitude
+        if d3D > 0.1 and d3D < safeD then
+            local vertRatio = math.abs(off.Y) / d3D
+            if vertRatio > VERT.THRESHOLD then
+                local sign = (off.Y >= 0) and 1 or -1
+                local intensity = (1 - d3D / safeD) * vertRatio * vertRatio
+                vertForce = vertForce + sign * intensity * escapeV / o.threat
+            end
+        end
+    end
+    vertForce = math.clamp(vertForce, -escapeV, escapeV)
+    return vertForce * dt
 end
 
 -- ════════════ MEDIDAS · TRES MÉTRICAS, UNA POR PREGUNTA (v8.0) ════════════
@@ -1097,11 +1171,13 @@ local function hardFloorStep(root, myPos)
     if not clear then noclipUntil = os.clock() + 0.3 end
 
     local step = pushOutStep(myPos, dir, need)
-    local destPos, finalY = resolveMove(myPos, dir * step)
+    -- ★ v8.3: escape vertical en emergencia de contacto
+    local vStep = computeVerticalEscape(myPos, CONTACT.HARD_R * 3, DT_MAX, VERT.PANIC_V)
+    local finalY = myPos.Y + vStep
+    local destPos = myPos + dir * step
     root.CFrame = CFrame.new(destPos.X, finalY, destPos.Z)
                 * CFrame.Angles(0, math.rad(root.Orientation.Y), 0)
 
-    -- deja el cerebro alineado con lo que acaba de pasar (sin latigazo al frame siguiente)
     evading       = true
     lastEscapeDir = dir
     speedSmooth   = CONTACT.ESCAPE_V
@@ -1137,7 +1213,7 @@ local function updatePreDetect(myPos, now)
                 nearest = eff
                 -- velocidad a la que te cierra (proyección de su velocidad sobre la línea hacia ti)
                 closing = (off.Magnitude > 0.05) and o.v:Dot(off.Unit) or 0
-                tag     = describeFlags(o)   -- ★ v8.0: QUÉ es, no solo cuántos hay
+                tag     = describeFlags(o, myPos)   -- ★ v8.3: incluye amenaza vertical
             end
         end
     end
@@ -1245,7 +1321,10 @@ local function mainHeartbeat(dtRaw)
                 noclipUntil = os.clock() + 0.25
             end
 
-            local destPos, finalY = resolveMove(myPos, push)
+            -- ★ v8.3: escape vertical también en modo ancla
+            local anchorSafe = math.max(ANCHOR.CLEAR_DIST, activeMode and modeSafeDistance(activeMode) or 0)
+            local vStep = computeVerticalEscape(myPos, anchorSafe, dt, VERT.ESCAPE_V)
+            local destPos, finalY = resolveMove(myPos, push, myPos.Y + vStep)
             root.CFrame = CFrame.new(destPos.X, finalY, destPos.Z)
                         * CFrame.Angles(0, math.rad(root.Orientation.Y), 0)
             return
@@ -1349,13 +1428,21 @@ local function mainHeartbeat(dtRaw)
 
         local destPos, finalY = resolveMove(myPos, dir * stepLen)
 
+        -- ★ v8.3 · ESCAPE VERTICAL del cerebro: complementa la ruta horizontal con Y
+        local vStep = computeVerticalEscape(myPos, trigger, dt, VERT.ESCAPE_V)
+        -- urgencia amplifica el escape vertical igual que el horizontal
+        if urgency > 0 then
+            vStep = vStep + (computeVerticalEscape(myPos, trigger, dt, VERT.PANIC_V) - vStep) * urgency
+        end
+        finalY = finalY + vStep
+
         -- ★ RED FINAL: si el destino calculado aún deja a alguien dentro del suelo duro,
         -- se alarga el paso lo justo para salir. El movimiento nunca termina en contacto.
-        -- (3D, igual que hardFloorStep: las dos puertas del contacto miden lo mismo)
         local need = CONTACT.HARD_R + CONTACT.BUFFER
         if nearest3D(destPos) < CONTACT.HARD_R then
             local ext = pushOutStep(myPos, dir, need)
             destPos, finalY = resolveMove(myPos, dir * math.max(ext, stepLen))
+            finalY = finalY + vStep
             noclipUntil = now + 0.25
         end
 
@@ -2354,4 +2441,4 @@ task.spawn(function()
     end
 end)
 
-print("KEEP DISTANCE v8.1 cargado · DETECCIÓN REFORZADA · SUELO DURO 3D (" .. CONTACT.HARD_R .. " studs) · escape " .. CONTACT.ESCAPE_V .. " studs/s · predicción " .. DETECT.PREDICT_TIME .. "+" .. DETECT.PREDICT_ADAPT .. "s · ghost " .. DETECT.HOLD_TIME .. "s · comportamiento RAY×" .. BEHAV.RAY_BUDGET .. " · PRE +" .. PRE.EXTRA .. " studs · Air Walk safe.")
+print("KEEP DISTANCE v8.3 cargado · ESCAPE VERTICAL 3D · VERT " .. VERT.ESCAPE_V .. "/" .. VERT.PANIC_V .. " studs/s · SUELO DURO 3D (" .. CONTACT.HARD_R .. " studs) · escape " .. CONTACT.ESCAPE_V .. " studs/s · predicción " .. DETECT.PREDICT_TIME .. "+" .. DETECT.PREDICT_ADAPT .. "s · ghost " .. DETECT.HOLD_TIME .. "s · comportamiento RAY×" .. BEHAV.RAY_BUDGET .. " · PRE +" .. PRE.EXTRA .. " studs · VERT_UP " .. DETECT.VERT_UP .. " · VERT_DOWN " .. DETECT.VERT_DOWN)
