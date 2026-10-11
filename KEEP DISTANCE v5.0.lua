@@ -1,70 +1,31 @@
 -- ═══════════════════════════════════════════════════════════
--- KEEP DISTANCE v8.3 · Núcleo de detección por capas + ESCAPE VERTICAL 3D
+-- KEEP DISTANCE v10.0 · MOVIMIENTO FLUIDO TOTAL
 --
--- ★★ FIX v8.0 — EL FLYER QUE TE EMPUJABA (bug grave de v7.1) ★★
---   v7.1 subió VERT_UP a 250 para cazar flyers. Efecto secundario: `verticalBias`
---   devolvía 0 hasta 210 studs de altura, y la distancia se medía SOLO en XZ. O sea
---   que alguien volando 100 studs sobre tu cabeza se leía "a 0 studs" → el suelo
---   duro (prioridad 0, no negocia) se disparaba y te arrastraba por el mapa sin que
---   nadie te tocara nunca. Cuanto más alto volaba, igual de "encima" te parecía.
---   Causa raíz: UNA sola métrica respondiendo dos preguntas distintas.
---   Ahora son tres, cada una para lo suyo (ver "MEDIDAS"):
---     · nearest3D      → contacto físico REAL (con Y). Solo la usa el suelo duro.
---     · nearestThreat  → XZ + bias vertical. Decide SI evadís (respeta tu Air Walk).
---     · scoreAt        → como threat pero ponderada por comportamiento. Decide DÓNDE.
---   Y el bias de ARRIBA pasa a ser progresivo (pesa 1:1 desde VERT_UP_SOFT), no un
---   escalón: el que se cierne sobre ti sigue contando, el que pasa alto ya no.
+-- ★★ v10.0 — MOVIMIENTO 100% DESLIZANTE ★★
+--   v9.0 tenía teleport de emergencia + velocidades de 5400 studs/s que causaban
+--   saltos bruscos. v10.0 ELIMINA todo teleport: cada frame el personaje se
+--   desliza como máximo MAX_FRAME_DIST studs. Resultado: fluido, sin tirones.
 --
--- ★★ FIX v8.0 — MISMO COMPORTAMIENTO EN MÓVIL Y EN PC ★★
---   Todo el movimiento de v7.x era por FRAME (MAX_STEP = 5 studs/frame). En la
---   práctica el tool corría a 150 studs/s en un móvil de 30fps y a 720 en un PC de
---   144: ninguna constante servía para las dos. Ahora todo va en studs/SEGUNDO y
---   grados/SEGUNDO, escalado por un dt acotado (DT_MAX: un lag spike no te
---   teletransporta). Los valores equivalen exactamente a los de v7.2 a 60fps.
+-- ★★ v10.0 — ESCAPE PROPORCIONAL A LA AMENAZA ★★
+--   v9.0: escapaba a toda potencia incluso con alguien quieto en el radio.
+--   v10.0: la velocidad escala con closing speed. Quieto = suave. Rápido = firme.
 --
--- ★★ FIX v8.0 — estimateVel NO FUNCIONABA ARRIBA DE 120 FPS ★★
---   v7.x derivaba la velocidad contra el frame anterior exigiendo dt >= 1/120. A
---   144fps el dt de un frame es 0.0069 < 0.0083 → la estimación jamás corría y los
---   replicados con AssemblyLinearVelocity = 0 (justo los rápidos, el caso que v7.0
---   quería resolver) quedaban sin predicción. Ahora la muestra base tiene timestamp
---   propio y se refresca cada VEL_SAMPLE: funciona igual a 30 que a 240 fps.
+-- ★★ v10.0 — CÁMARA ESTABLE ★★
+--   Límite de giro reducido, inercia direccional alta (SMOOTH_W=8). Incluso con
+--   muchos jugadores cerca el personaje mantiene trayectoria predecible.
 --
--- ★ NUEVO v8.0 — CAPA DE SENSADO (tracks):
---   Un track por jugador con memoria corta: parte cacheada (se acabó el
---   GetDescendants por frame), velocidad estable, confianza y flags. Recorte
---   espacial ANTES de puntuar: v7.x puntuaba rutas contra los 40 del servidor
---   (16 direcciones × 2 sondas × 40 jugadores por frame); ahora solo entran los
---   que pueden importar.
+-- ★★ v10.0 — GROUND CLAMP (anti-hundimiento) ★★
+--   Tras cada movimiento se verifica que no estés bajo el suelo. El vertical
+--   escape ya no puede hundirte.
 --
--- ★ NUEVO v8.0 — CAPA DE COMPORTAMIENTO (noclip · teleport · stalking · speed · fly):
---   ⚠ REGLA DE ORO: un flag NUNCA ejecuta una acción ni cambia el trigger de
---   evasión. Solo (a) prioriza —de quién huís primero cuando hay varios— y (b)
---   informa a la pre-detección. Un falso positivo acá te hace mirar más a alguien,
---   jamás saltar. Presupuesto de raycasts por frame: no cuesta FPS.
+-- ★★ v10.0 — HIGHLIGHT ROJO ★★
+--   Jugadores en tu radio aparecen con Highlight rojo. Al salir se quita.
 --
--- ★ v8.0 — SCORING COHERENTE: `look` y `HORIZON` ahora hablan del MISMO instante.
---   En v7.x tu posición se proyectaba ~4 frames (0.07s) pero la de los otros 0.35s:
---   las dos mitades del scoring comparaban momentos distintos.
+-- ★★ v10.0 — CLOSING SPEED SUAVIZADA ★★
+--   Decay exponencial en vez de reset a 0: sin spikes reactivos.
 --
--- ★★ NUEVO v8.3 — ESCAPE VERTICAL COMPLETO ★★
---   v8.2 y todas las versiones anteriores: movimiento 100% HORIZONTAL. Alguien
---   cayendo sobre tu cabeza (dive-bomb) o subiendo desde abajo solo generaba
---   evasión en XZ. Si estaba justo encima o debajo, la repulsión horizontal era
---   ~0 y NO HACÍAS NADA.
---   v8.3 añade:
---     · computeVerticalEscape(): fuerza Y independiente, escala con la proporción
---       vertical de la amenaza. 100% vertical = escape Y puro.
---     · Se aplica en TODAS las capas: suelo duro, ancla, y cerebro de escape.
---     · verticalBias() ahora penaliza 10× MENOS: amenazas verticales se detectan
---       a peso casi completo (BIAS_MULT=0.10, BIAS_BELOW=30 vs 400 de v8.2).
---     · Umbrales relajados: VERT_DOWN 28→100, VERT_UP_SOFT 25→120, VERT_UP 250→500.
---     · Pre-detección etiqueta amenazas verticales: "↑ARRIBA" / "↓ABAJO".
---     · Velocidades: VERT.ESCAPE_V=1800 (normal), VERT.PANIC_V=3600 (emergencia).
---
--- Base heredada (intacta): UI glass NX + blindaje + watchdog + sessionAlive ·
--- ZIndexBehavior=Sibling (v6.5) · colores sólidos (v6.3) · tope TCPA (v7.0) ·
--- ghost de invisibles + caza-huérfanos (v7.1) · fix regreso al ancla (v7.2) ·
--- el pre-radio SOLO informa.
+-- Base heredada: hard floor dinámico + predicción adaptativa + ghost tracking +
+-- UI glass NX + blindaje + watchdog + sessionAlive · escape vertical 3D.
 -- ═══════════════════════════════════════════════════════════
 
 local Players          = game:GetService("Players")
@@ -101,10 +62,17 @@ local lastSafePos = nil
 -- estado del cerebro de escape (keep distance)
 local evading       = false   -- true mientras huimos (activa la histéresis)
 local lastEscapeDir = nil     -- último rumbo elegido (anti-zigzag)
-local stuckTime     = 0       -- ★ v8.0: SEGUNDOS sin avanzar (era frames: se destrababa
-                              -- a destiempo según el fps de cada máquina)
+local stuckTime     = 0       -- SEGUNDOS sin avanzar
 local lastFramePos  = nil     -- posición del frame anterior mientras evadimos
-local speedSmooth   = 0       -- ★ v8.0: velocidad suavizada en studs/s (era paso/frame)
+local speedSmooth   = 0       -- velocidad suavizada en studs/s
+local evadeStartT   = 0       -- ★ v9.0: os.clock() cuando empezamos a evadir (momentum)
+local maxClosingSpd = 0       -- ★ v9.0: máxima closing speed vista este frame
+local urgencySmooth    = 0    -- ★ FIX: urgencia suavizada (anti-flicker en borde)
+local vertEscapeSmooth = 0    -- ★ FIX: escape vertical suavizado (anti-jitter Y)
+
+-- ★ v10.0: estado adicional para movimiento fluido
+local _maxClosingSmooth = 0   -- closing speed con decay exponencial (anti-spike)
+local _highlights       = {}  -- [player] = Highlight instance (highlight rojo)
 
 -- estado del anillo de rango (indicador visual del radio)
 local showRing    = false   -- ÚNICO control del círculo (botón ojo). false = no aparece NUNCA.
@@ -143,6 +111,9 @@ local function selfDestruct()
         pcall(function() if p and p.Parent then p.CanCollide = true end end)
     end
     _noclipForced = {}
+    -- ★ v10.0: limpiar highlights
+    for _, hl in pairs(_highlights) do pcall(function() hl:Destroy() end) end
+    _highlights = {}
     if destroyRing then pcall(destroyRing) end
     if _gui then pcall(function() _gui:Destroy() end) end
     if _G.__KEEP_DISTANCE_GUI == _gui then _G.__KEEP_DISTANCE_GUI = nil end
@@ -168,25 +139,24 @@ end
 -- EXACTAMENTE igual que antes, pero ahora un móvil a 30fps y un PC a 144 hacen
 -- lo mismo en vez de correr a mitad y al doble de velocidad respectivamente.
 local MODES = {
-    -- More.SAFE_DISTANCE ya NO se usa directo: More sigue el slider del Radio (ver modeSafeDistance).
-    More = { SAFE_DISTANCE = 125, MAX_SPEED = 720 },   -- ★ v8.2: 300→720 · escapa el doble de rápido
-    Less = { SAFE_DISTANCE = 8,   MAX_SPEED = 300 },   -- ★ v8.2: 150→300 · Less también más rápido
+    More = { SAFE_DISTANCE = 125, MAX_SPEED = 480 },   -- ★ v10.0: 1200→480 · fluido (adaptativa sube si necesita)
+    Less = { SAFE_DISTANCE = 8,   MAX_SPEED = 300 },   -- ★ v10.0: 600→300 · suave
 }
 local GROUND_CHECK = 15
 local WALL_CHECK   = 3
 
 -- Techo del delta-time. Sin esto, un lag spike de 0.5s se traduce en un salto de
 -- 150 studs en un frame (y el guard anti-fling lo leería como un ataque).
-local DT_MAX = 0.05   -- ★ v8.2: 0.08→0.05 · un lag spike no te teletransporta tanto
+local DT_MAX = 0.04   -- ★ v9.0: 0.05→0.04 · lag spikes aún más acotados
 
 local ANCHOR = {
-    RADIUS      = 125,   -- alcance de More Distance + radio del ancla + círculo azul (unificado)
+    RADIUS      = 125,
     RADIUS_MIN  = 5,
-    RADIUS_MAX  = 350,   -- ★ v8.2: 200→350 · slider llega mucho más lejos
+    RADIUS_MAX  = 500,
     RADIUS_STEP = 5,
     CLEAR_DIST  = 12,
     DEADZONE    = 0.4,
-    MAX_SPEED   = 720,   -- ★ v8.2: 300→720 · ancla escapa tan rápido como More
+    MAX_SPEED   = 480,   -- ★ v10.0: 1200→480 · ancla regresa con calma
 }
 
 -- Distancia de reacción EFECTIVA del modo activo.
@@ -206,58 +176,49 @@ local GUARD = {
 
 -- ════════════ SUPER DETECCIÓN (alta velocidad + invisibles + anti falso positivo) ════════════
 local DETECT = {
-    PREDICT_TIME  = 0.30,   -- ★ v8.2: 0.18→0.30 · anticipación base mucho más agresiva
-    PREDICT_ADAPT = 0.60,   -- ★ v8.2: 0.35→0.60 · cierre rápido = predicción extrema
-    PREDICT_CLOSE = 70,     -- ★ v8.2: 100→70 · la adaptativa escala antes
-    PREDICT_MAX   = 160,    -- ★ v8.2: 90→160 · extrapolación mucho más larga
-    HOLD_TIME     = 4.5,    -- ★ v8.1: 3.0→4.5 · invisibles: los rastrea mucho más tiempo
-    GHOST_MAX     = 1.0,    -- ★ v8.1: 0.6→1.0 · extrapola el fantasma el doble de tiempo
-    USE_PIVOT     = true,   -- fallback GetPivot() si no hay ninguna parte localizable
-    DEEP_SCAN     = true,   -- buscar CUALQUIER BasePart si no hay HRP/Head (cazar partes ocultas)
-    SKIP_DEAD     = true,   -- ignorar personajes muertos (falso positivo puro)
-    VEL_EST_MAX   = 500,    -- ★ v8.1: 400→500 · acepta estimaciones más altas antes de descartar
-    VEL_SAMPLE    = 1/45,   -- ★ v8.1: 1/30→1/45 · refresca la velocidad más seguido
-                            -- v7.x comparaba contra el frame anterior con un mínimo de
-                            -- 1/120 s: a 144fps el dt de frame (0.0069) nunca lo alcanzaba
-                            -- y la estimación quedaba muerta. Con muestra propia, el fps
-                            -- deja de importar.
-    -- ★ v8.0 · FILTRO VERTICAL ASIMÉTRICO (revisado) ★
-    -- El filtro existe por tu Air Walk: vuelas y los del suelo se leían como amenaza.
-    -- Eso solo pasa hacia ABAJO → ahí el corte es duro (VERT_DOWN, con fade).
-    -- Hacia ARRIBA v7.1 puso un techo de 250 con bias 0 hasta los 210: como la
-    -- distancia se mide en XZ, un flyer 100 studs sobre tu cabeza medía 0 studs y
-    -- disparaba el suelo duro. Ahora la altura pesa PROGRESIVO (1:1 desde
-    -- VERT_UP_SOFT): el que se cierne sobre ti cuenta, el que pasa alto no.
-    VERT_DOWN      = 100,   -- ★ v8.3: 28→100 · reacciona a gente MUY por debajo (antes ignoraba desde 28)
-    VERT_DOWN_FADE = 30,    -- ★ v8.3: 10→30 · fade más gradual
-    VERT_UP_SOFT   = 120,   -- ★ v8.3: 25→120 · gente arriba cuenta a peso COMPLETO hasta 120 studs
-    VERT_UP        = 500,   -- ★ v8.3: 250→500 · trackea hasta 500 studs de altura
-    ORPHAN_SCAN    = true,  -- ★ v7.1: si plr.Character = nil (cheat que reparenta) lo buscamos en Workspace
-    SCAN_MARGIN    = 200,   -- ★ v8.2: 130→200 · recorte espacial mucho más amplio
+    PREDICT_TIME  = 0.50,   -- ★ v9.0: 0.30→0.50 · anticipación base brutal
+    PREDICT_ADAPT = 1.20,   -- ★ v9.0: 0.60→1.20 · cierre rápido = predicción EXTREMA
+    PREDICT_CLOSE = 50,     -- ★ v9.0: 70→50 · la adaptativa escala aún antes
+    PREDICT_MAX   = 300,    -- ★ v9.0: 160→300 · extrapolación masiva
+    HOLD_TIME     = 6.0,    -- ★ v9.0: 4.5→6.0 · invisibles: los rastrea mucho más
+    GHOST_MAX     = 1.5,    -- ★ v9.0: 1.0→1.5 · extrapola fantasmas más tiempo
+    USE_PIVOT     = true,
+    DEEP_SCAN     = true,
+    SKIP_DEAD     = true,
+    VEL_EST_MAX   = 1200,   -- ★ v9.0: 500→1200 · acepta speed hackers extremos
+    VEL_SAMPLE    = 1/60,   -- ★ v9.0: 1/45→1/60 · refresca velocidad cada frame a 60fps
+    VERT_DOWN      = 150,   -- ★ v9.0: 100→150 · detecta gente MUY abajo
+    VERT_DOWN_FADE = 40,    -- ★ v9.0: 30→40
+    VERT_UP_SOFT   = 150,   -- ★ v9.0: 120→150
+    VERT_UP        = 600,   -- ★ v9.0: 500→600
+    ORPHAN_SCAN    = true,
+    SCAN_MARGIN    = 350,   -- ★ v9.0: 200→350 · recorte espacial enorme
 }
 
 -- ════════════ BLINDAJE DE CONTACTO (nunca tocar a nadie) ════════════
 local CONTACT = {
-    HARD_R   = 16,    -- ★ v8.2: 10→16 · SUELO DURO: nadie llega tan cerca JAMÁS
-    BUFFER   = 5,     -- ★ v8.2: 2.5→5 · margen enorme al salir (anti-rebote brutal)
-    MAX_STEP = 50,    -- ★ v8.2: 22→50 · empujón devastador contra speed/tp hackers
-    ESCAPE_V = 3600,  -- ★ v8.2: 1500→3600 · evasión de emergencia = teletransporte
-    PANIC_R  = 0,     -- ★ v8.2: 18→0 · DINÁMICO: se calcula en el cerebro según safeD
-    PROBES   = 16,    -- ★ v8.2: 12→16 · resolución máxima del paso de escape
+    HARD_R_BASE = 22,
+    HARD_R_TIME = 0.08,
+    HARD_R_MAX  = 80,
+    HARD_R   = 22,
+    BUFFER   = 10,
+    MAX_STEP = 40,       -- ★ v10.0: 100→40 · push proporcional, no devastador
+    ESCAPE_V = 1800,     -- ★ v10.0: 5400→1800 · evasión firme pero fluida
+    PANIC_R  = 0,
+    PROBES   = 20,
+    -- ★ v10.0: ELIMINADOS TELE_MULT y TELE_NOCLIP (no más teleport de emergencia)
 }
 
 -- ════════════ CEREBRO DE ESCAPE (elige ruta, no solo empuja) ════════════
 local SMART = {
-    DIRS         = 24,    -- ★ v8.2: 16→24 · más resolución angular (mejor ruta)
-    LOOK_MAX     = 90,    -- ★ v8.2: 55→90 · mira mucho más lejos al puntuar rutas
-    HORIZON      = 0.55,  -- ★ v8.2: 0.45→0.55 · horizonte de predicción más amplio
-    SEED_W       = 3,     -- bonus a la dirección natural de repulsión
-    SMOOTH_W     = 2.0,   -- ★ v8.2: 2.5→2.0 · menos inercia = reacciona más rápido
-    WALL_TRIES   = 8,     -- ★ v8.2: 6→8 · prueba más rutas antes de rendirse
-    EXIT_FACTOR  = 1.40,  -- ★ v8.2: 1.25→1.40 · histéresis MUY ancha (no titubea)
-    STUCK_TIME   = 0.05,  -- ★ v8.2: 0.08→0.05 · detecta atasco instantáneo
-                          -- 0.1s a 60fps pero 0.2s a 30fps y 0.04s a 144 → se destrababa
-                          -- a destiempo según la máquina)
+    DIRS         = 36,
+    LOOK_MAX     = 120,
+    HORIZON      = 0.65,
+    SEED_W       = 3,     -- ★ v10.0: 4→3 · repulsión natural moderada (menos agresivo)
+    SMOOTH_W     = 8.0,   -- ★ v10.0: 5.0→8.0 · inercia MÁXIMA (anti-zigzag total)
+    WALL_TRIES   = 12,
+    EXIT_FACTOR  = 1.50,
+    STUCK_TIME   = 0.60,  -- ★ v10.0: 0.40→0.60 · mucha más paciencia (anti-jitter)
 }
 
 -- ════════════ SUAVIDAD (anti movimientos bruscos) ════════════
@@ -266,10 +227,12 @@ local SMART = {
 -- 60fps (55°/frame × 60 = 3300°/s), pero ahora el giro se ve igual a cualquier fps
 -- en vez de ser 2,4× más brusco en un monitor de 144Hz.
 local SMOOTH = {
-    TURN_MAX   = 7200,   -- ★ v8.2: 4200→7200 · giro libre siempre (reacción inmediata)
-    TURN_PANIC = 21600,  -- ★ v8.2: 14400→21600 · giro instantáneo en emergencia
-    RISE_TAU   = 0.008,  -- ★ v8.2: 0.03→0.008 · aceleración casi instantánea
-    FALL_TAU   = 0.03,   -- ★ v8.2: 0.06→0.03 · frenado el doble de rápido
+    TURN_MAX       = 720,    -- ★ v10.0: 1800→720 · giro MUY suave (~12°/frame a 60fps)
+    TURN_PANIC     = 1800,   -- ★ v10.0: 4200→1800 · emergencia controlada (~30°/frame)
+    RISE_TAU       = 0.20,   -- ★ v10.0: 0.10→0.20 · rampa de aceleración ~12 frames
+    FALL_TAU       = 0.25,   -- ★ v10.0: 0.14→0.25 · frenado muy gradual
+    MAX_FRAME_DIST = 6,      -- ★ v10.0: NUEVO · máx studs por frame (anti-teleport absoluto)
+    CLOSING_DECAY  = 0.06,   -- ★ v10.0: NUEVO · tau del decay de closing speed
 }
 
 -- ════════════ ESCAPE VERTICAL 3D (v8.3) ════════════
@@ -281,11 +244,11 @@ local SMOOTH = {
 -- arriba, bajas (o subes si viene de abajo). La fuerza escala con la proporción
 -- vertical de la amenaza: 100% vertical = escape Y puro, 50/50 = escape mixto.
 local VERT = {
-    ESCAPE_V    = 1800,   -- studs/s de escape vertical (al máximo: huida devastadora)
-    PANIC_V     = 3600,   -- studs/s en emergencia (suelo duro vertical)
-    THRESHOLD   = 0.25,   -- ratio |dy|/dist3D para activar escape vertical (0.25 = 15°)
-    BIAS_MULT   = 0.10,   -- ★ v8.3: la altura penaliza 10× menos que en v8.2
-    BIAS_BELOW  = 30,     -- ★ v8.3: penalización máxima por estar debajo (era 400 implícito)
+    ESCAPE_V    = 600,    -- ★ v10.0: 2400→600 · escape vertical suave
+    PANIC_V     = 1200,   -- ★ v10.0: 5400→1200 · emergencia vertical fluida (no teleport)
+    THRESHOLD   = 0.25,   -- ★ v10.0: 0.20→0.25 · vertical escape menos sensible
+    BIAS_MULT   = 0.05,
+    BIAS_BELOW  = 20,
 }
 
 -- ════════════ CAPA DE COMPORTAMIENTO (v8.0) ════════════
@@ -296,24 +259,23 @@ local VERT = {
 --   2) INFORMAR: el pre-radio te dice QUÉ es lo que se acerca, no solo cuántos.
 -- Por eso un falso positivo acá es barato: te hace mirar más a alguien, nunca saltar.
 local BEHAV = {
-    SPEED_HI   = 32,    -- ★ v8.1: 45→32 · detecta speed hacks antes (walkspeed normal 16)
-    TP_DIST    = 25,    -- ★ v8.1: 40→25 · teleports más cortos ya se detectan
-    STALK_R    = 250,   -- ★ v8.2: 140→250 · detecta persecución desde mucho más lejos
-    STALK_T    = 1.8,   -- ★ v8.1: 2.5→1.8 · menos tiempo para confirmar que te sigue
-    STALK_ALIGN= 0.85,  -- ★ v8.1: 0.9→0.85 · tolerancia de ángulo más ancha (≈32° en vez de 25°)
-    CLOSE_MIN  = 2,     -- ★ v8.1: 4→2 · cierre más lento ya cuenta como amenaza
-    FLY_DROP   = 25,    -- ★ v8.1: 30→25 · detecta vuelo con menos gap al suelo
-    FALL_V     = 25,    -- studs/s de caída: por encima está cayendo, no volando
-    RAY_R      = 280,   -- ★ v8.2: 170→280 · rayos de comportamiento a mucha más distancia
-    RAY_HZ     = 0.18,  -- ★ v8.1: 0.25→0.18 · rayos más frecuentes por jugador
-    RAY_BUDGET = 4,     -- ★ v8.1: 2→4 · el doble de rayos por frame (cubre más tracks)
-    FLAG_HOLD  = 2.5,   -- ★ v8.1: 1.5→2.5 · los flags duran más (anti-parpadeo robusto)
-    -- pesos de prioridad (multiplican la amenaza percibida SOLO en el scoring de rutas)
-    W_NOCLIP   = 0.8,   -- ★ v8.1: 0.5→0.8 · noclipper pesa mucho más en el scoring
-    W_STALK    = 0.7,   -- ★ v8.1: 0.4→0.7 · perseguidor penaliza más las rutas cerca de él
-    W_TP       = 0.8,   -- ★ v8.1: 0.5→0.8 · teleporter = amenaza alta
-    W_SPEED    = 0.5,   -- ★ v8.1: 0.3→0.5 · speed hacker priorizado
-    W_FLY      = 0.3,   -- ★ v8.1: 0.15→0.3 · volador pesa más
+    SPEED_HI   = 26,    -- ★ v9.0: 32→26 · detecta speed hacks MUY pronto
+    TP_DIST    = 18,    -- ★ v9.0: 25→18 · teleports cortísimos ya se detectan
+    STALK_R    = 350,   -- ★ v9.0: 250→350 · detecta persecución desde lejos
+    STALK_T    = 1.2,   -- ★ v9.0: 1.8→1.2 · confirma persecución rápido
+    STALK_ALIGN= 0.80,  -- ★ v9.0: 0.85→0.80 · tolerancia angular más ancha (≈37°)
+    CLOSE_MIN  = 1,     -- ★ v9.0: 2→1 · cualquier cierre cuenta
+    FLY_DROP   = 20,    -- ★ v9.0: 25→20 · detecta vuelo antes
+    FALL_V     = 25,
+    RAY_R      = 400,   -- ★ v9.0: 280→400 · rayos a distancia enorme
+    RAY_HZ     = 0.12,  -- ★ v9.0: 0.18→0.12 · rayos más frecuentes
+    RAY_BUDGET = 6,     -- ★ v9.0: 4→6 · más rayos por frame
+    FLAG_HOLD  = 3.5,   -- ★ v9.0: 2.5→3.5 · flags duran más
+    W_NOCLIP   = 1.2,   -- ★ v9.0: 0.8→1.2 · noclipper = máxima prioridad
+    W_STALK    = 1.0,   -- ★ v9.0: 0.7→1.0 · perseguidor = peligro total
+    W_TP       = 1.5,   -- ★ v9.0: 0.8→1.5 · teleporter = LA amenaza más alta
+    W_SPEED    = 0.8,   -- ★ v9.0: 0.5→0.8 · speed hacker pesa mucho
+    W_FLY      = 0.5,   -- ★ v9.0: 0.3→0.5 · volador pesa más
 }
 
 -- ════════════ RADIO DE PRE-DETECCIÓN (2º radio · SOLO informa) ════════════
@@ -322,11 +284,11 @@ local BEHAV = {
 -- decisión ya calculada para que la reacción del radio principal sea instantánea.
 local PRE = {
     ENABLED  = true,
-    EXTRA    = 120,   -- ★ v8.2: 75→120 · ve MUCHO más lejos (aviso ultra anticipado)
-    MIN      = 60,    -- ★ v8.2: 40→60 · radio mínimo de pre-detección más amplio
-    HOLD     = 0.6,   -- ★ v8.1: 0.4→0.6 · mantiene el aviso más tiempo (anti-parpadeo)
-    ARM_HZ   = 0.07,  -- ★ v8.1: 0.12→0.07 · precalcula la ruta más seguido
-    UI_HZ    = 0.15,  -- ★ v8.1: 0.2→0.15 · refresca la UI más rápido
+    EXTRA    = 180,   -- ★ v9.0: 120→180 · ve LEJÍSIMOS
+    MIN      = 80,    -- ★ v9.0: 60→80 · radio mínimo de pre-detección enorme
+    HOLD     = 0.8,   -- ★ v9.0: 0.6→0.8 · mantiene aviso más
+    ARM_HZ   = 0.05,  -- ★ v9.0: 0.07→0.05 · precalcula rutas aún más seguido
+    UI_HZ    = 0.10,  -- ★ v9.0: 0.15→0.10 · UI más responsive
 }
 local preOn      = true          -- switch de la UI
 local preAlert   = false         -- ¿hay alguien en el radio de pre-detección?
@@ -758,6 +720,10 @@ local function updateBehavior(tr, raw, vel, myPos, dt, now, jumped)
     if f.flying   then t = t + BEHAV.W_FLY    end
     tr.threat = t
 
+    -- ★ v10.0: alimentar closing speed suavizada (sube rápido, baja gradual)
+    if closing > _maxClosingSmooth then _maxClosingSmooth = closing end
+    maxClosingSpd = _maxClosingSmooth
+
     return closing
 end
 
@@ -793,9 +759,18 @@ end
 --                       y el scoring cree que el atacante ya pasó de largo)
 local function pushOther(list, pos, raw, vel, myPos, tr, ghost)
     local bias = verticalBias(pos.Y - myPos.Y)
-    if not bias then return end   -- demasiada altura de diferencia: ni es amenaza ni la buscamos
+    if not bias then return end
+    -- ★ v9.0: para teleporters, expandir la posición predicha aún más hacia nosotros
+    local finalPos = pos
+    if tr and tr.flags and tr.flags.teleport and vel and vel.Magnitude > 1 then
+        local toMe = myPos - pos
+        if toMe.Magnitude > 0.1 then
+            local extraPred = toMe.Unit * math.min(vel.Magnitude * 0.3, 60)
+            finalPos = pos + extraPred
+        end
+    end
     list[#list + 1] = {
-        p      = pos,
+        p      = finalPos,
         r      = raw or pos,
         v      = vel and Vector3.new(vel.X, 0, vel.Z) or Vector3.zero,
         bias   = bias,
@@ -824,6 +799,9 @@ end
 local function refreshFrameCache(myPos, dt, now)
     table.clear(_others)
     _rayLeft = BEHAV.RAY_BUDGET
+    -- ★ v10.0: decay exponencial en vez de reset a 0 (anti-spike)
+    _maxClosingSmooth = _maxClosingSmooth * math.exp(-dt / SMOOTH.CLOSING_DECAY)
+    maxClosingSpd = _maxClosingSmooth
 
     -- ── PASE 1: lista de exclusión de raycasts ──
     -- Va primero y aparte: la capa de comportamiento lanza rayos DENTRO del pase 2 y
@@ -931,12 +909,112 @@ local function computeVerticalEscape(myPos, safeD, dt, escapeV)
             if vertRatio > VERT.THRESHOLD then
                 local sign = (off.Y >= 0) and 1 or -1
                 local intensity = (1 - d3D / safeD) * vertRatio * vertRatio
-                vertForce = vertForce + sign * intensity * escapeV / o.threat
+                -- ★★ FIX v9.0: v8.3 dividía por threat — cuanto más peligroso, MENOS
+                -- escapaba. Ahora MULTIPLICA: más peligroso = escape más fuerte.
+                vertForce = vertForce + sign * intensity * escapeV * o.threat
             end
         end
     end
     vertForce = math.clamp(vertForce, -escapeV, escapeV)
     return vertForce * dt
+end
+
+-- ★★ v10.0 · GROUND CLAMP: asegura que el personaje no se hunda bajo el suelo.
+local function groundClamp(pos, fallback)
+    local ground = Workspace:Raycast(
+        Vector3.new(pos.X, pos.Y + 5, pos.Z),
+        Vector3.new(0, -(GROUND_CHECK + 5), 0),
+        _rayParams
+    )
+    if ground and pos.Y < ground.Position.Y then
+        return ground.Position.Y
+    end
+    return pos.Y
+end
+
+-- ★★ v10.0 · SMOOTH APPLY: mueve el root suavemente, clampeando el desplazamiento
+-- máximo por frame. NUNCA se mueve más de MAX_FRAME_DIST studs en un frame.
+-- Esto elimina TODOS los teleports y saltos bruscos de raíz.
+local function smoothApply(root, targetX, targetY, targetZ)
+    local myPos = root.Position
+    local dx, dy, dz = targetX - myPos.X, targetY - myPos.Y, targetZ - myPos.Z
+    local dist = math.sqrt(dx * dx + dy * dy + dz * dz)
+    local maxD = SMOOTH.MAX_FRAME_DIST
+
+    if dist > maxD and dist > 0.001 then
+        local scale = maxD / dist
+        dx, dy, dz = dx * scale, dy * scale, dz * scale
+    end
+
+    local finalX = myPos.X + dx
+    local finalY = myPos.Y + dy
+    local finalZ = myPos.Z + dz
+
+    finalY = groundClamp(Vector3.new(finalX, finalY, finalZ), myPos.Y)
+
+    root.CFrame = CFrame.new(finalX, finalY, finalZ)
+               * CFrame.Angles(0, math.rad(root.Orientation.Y), 0)
+    root.AssemblyLinearVelocity = Vector3.zero
+end
+
+-- ★★ v10.0 · HIGHLIGHT ROJO: marca jugadores dentro del radio de detección.
+local HIGHLIGHT_COLOR = Color3.fromRGB(255, 40, 40)
+
+local function updateHighlights(myPos)
+    local radius = 0
+    if activeMode then
+        radius = modeSafeDistance(activeMode) * SMART.EXIT_FACTOR
+    elseif anchored then
+        radius = ANCHOR.CLEAR_DIST
+    end
+    if radius <= 0 then
+        for plr, hl in pairs(_highlights) do
+            pcall(function() hl:Destroy() end)
+            _highlights[plr] = nil
+        end
+        return
+    end
+
+    local inRange = {}
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer then
+            local tr = _tracks[plr]
+            if tr and tr.pos then
+                local d = Vector3.new(myPos.X - tr.pos.X, 0, myPos.Z - tr.pos.Z).Magnitude
+                if d < radius then
+                    inRange[plr] = true
+                    if not _highlights[plr] then
+                        local char = tr.char or plr.Character
+                        if char then
+                            local hl = Instance.new("Highlight")
+                            hl.Name = "_nxThreatHL"
+                            hl.FillColor = HIGHLIGHT_COLOR
+                            hl.FillTransparency = 0.5
+                            hl.OutlineColor = HIGHLIGHT_COLOR
+                            hl.OutlineTransparency = 0.0
+                            hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+                            hl.Adornee = char
+                            hl.Parent = char
+                            _highlights[plr] = hl
+                        end
+                    else
+                        local hl = _highlights[plr]
+                        if hl and not hl.Parent then
+                            local char = tr.char or plr.Character
+                            if char then hl.Adornee = char; hl.Parent = char end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    for plr, hl in pairs(_highlights) do
+        if not inRange[plr] then
+            pcall(function() hl:Destroy() end)
+            _highlights[plr] = nil
+        end
+    end
 end
 
 -- ════════════ MEDIDAS · TRES MÉTRICAS, UNA POR PREGUNTA (v8.0) ════════════
@@ -946,21 +1024,22 @@ end
 -- arrastraba por el mapa sin haberte tocado jamás. El contacto es 3D; la amenaza no.
 
 -- (1) CONTACTO · distancia física REAL, con Y, sin bias ni pesos. Solo el suelo duro.
---     Devuelve además el rumbo de salida, que es HORIZONTAL a propósito: no tocamos
---     tu altura nunca (Air Walk). Si está justo encima/debajo, no hay rumbo XZ que
---     dar → devuelve nil y el caller deja que el cerebro elija.
+--     Devuelve además el rumbo de salida y la closing speed del más cercano.
 local function nearest3D(pos)
-    local best, bestDir = math.huge, nil
+    local best, bestDir, bestClosing = math.huge, nil, 0
     for _, o in ipairs(_others) do
         local off = pos - o.p
         local m   = off.Magnitude
         if m < best then
             best    = m
             bestDir = Vector3.new(off.X, 0, off.Z)
+            if m > 0.1 and o.v then
+                bestClosing = math.max(0, o.v:Dot(off.Unit))
+            end
         end
     end
     if bestDir and bestDir.Magnitude > 0.05 then bestDir = bestDir.Unit else bestDir = nil end
-    return best, bestDir
+    return best, bestDir, bestClosing
 end
 
 -- (2) AMENAZA · XZ + bias vertical. Decide SI evadís (y respeta tu Air Walk).
@@ -1012,9 +1091,8 @@ local function limitTurn(prev, want, maxDeg)
     return (r.Magnitude > 0.001) and r.Unit or want
 end
 
--- ★ v8.0 · buffers reusados: las 16 direcciones son fijas y la tabla de puntajes se
--- recicla. v7.x alocaba 16 Vector3 + 17 tablas en CADA llamada (y se llama varias
--- veces por frame) → basura constante para el GC, que en Roblox se paga en hitches.
+-- ★ v9.0 · buffers reusados: las 36 direcciones son fijas y la tabla de puntajes se
+-- recicla. Cero alocación por frame.
 local _dirs = {}
 for i = 0, SMART.DIRS - 1 do
     local a = (i / SMART.DIRS) * math.pi * 2
@@ -1150,37 +1228,48 @@ local function noclipStep()
 end
 
 -- ════════════ PRIORIDAD 0 · SUELO DURO (nunca tocar a nadie) ════════════
--- Se hace cumplir SIEMPRE que el sistema esté al mando (modo activo o ancla).
--- No negocia, no suaviza: si alguien entra en HARD_R, sales. Devuelve true si actuó.
+-- ★★ v10.0: HARD FLOOR DINÁMICO · SIN TELEPORT ★★
+-- El radio escala con closing speed. La respuesta es un push SUAVE a través de
+-- smoothApply (máx MAX_FRAME_DIST studs/frame). Sin teleport de emergencia.
 local function hardFloorStep(root, myPos)
     if not (activeMode or anchored) then return false end
-    -- ★★ v8.0 · MÉTRICA 3D REAL ★★
-    -- Acá vivía el peor bug de v7.1: esto preguntaba "¿me está tocando alguien?" con
-    -- una medida HORIZONTAL, así que un flyer 100 studs sobre tu cabeza contestaba
-    -- "sí, a 0 studs" y esta función —prioridad 0, no negocia— te arrastraba por el
-    -- mapa activando noclip, sin que nadie te hubiera tocado nunca. El contacto es 3D.
-    local d, away = nearest3D(myPos)
-    if d >= CONTACT.HARD_R then return false end
 
-    local need = CONTACT.HARD_R + CONTACT.BUFFER
-    -- ruta inteligente incluso en emergencia (si hay pared, la atravesamos).
-    -- `away` puede venir nil si está justo encima/debajo: el cerebro elige solo.
+    local d, away, closingSpd = nearest3D(myPos)
+    if closingSpd > _maxClosingSmooth then _maxClosingSmooth = closingSpd end
+
+    local dynHardR = math.min(
+        CONTACT.HARD_R_BASE + closingSpd * CONTACT.HARD_R_TIME,
+        CONTACT.HARD_R_MAX
+    )
+    CONTACT.HARD_R = dynHardR
+
+    if d >= dynHardR then return false end
+
+    local need = dynHardR + CONTACT.BUFFER
     local dir, clear = bestEscapeDir(myPos, away, CONTACT.ESCAPE_V)
     dir = dir or away
     if not dir then return false end
-    if not clear then noclipUntil = os.clock() + 0.3 end
+
+    local function clampToAnchor(pos)
+        if not (anchored and home) then return pos end
+        local fromHome = Vector3.new(pos.X - home.X, 0, pos.Z - home.Z)
+        if fromHome.Magnitude <= ANCHOR.RADIUS then return pos end
+        local clamped = home + fromHome.Unit * ANCHOR.RADIUS
+        return Vector3.new(clamped.X, pos.Y, clamped.Z)
+    end
+
+    if not clear then noclipUntil = os.clock() + 0.5 end
 
     local step = pushOutStep(myPos, dir, need)
-    -- ★ v8.3: escape vertical en emergencia de contacto
-    local vStep = computeVerticalEscape(myPos, CONTACT.HARD_R * 3, DT_MAX, VERT.PANIC_V)
-    local finalY = myPos.Y + vStep
-    local destPos = myPos + dir * step
-    root.CFrame = CFrame.new(destPos.X, finalY, destPos.Z)
-                * CFrame.Angles(0, math.rad(root.Orientation.Y), 0)
+    local vStep = computeVerticalEscape(myPos, dynHardR * 3, DT_MAX, VERT.PANIC_V)
+    local destPos = clampToAnchor(myPos + dir * step)
+
+    -- ★ v10.0: smoothApply clampea el desplazamiento → sin saltos bruscos
+    smoothApply(root, destPos.X, myPos.Y + vStep, destPos.Z)
 
     evading       = true
     lastEscapeDir = dir
-    speedSmooth   = CONTACT.ESCAPE_V
+    speedSmooth   = math.min(CONTACT.ESCAPE_V, speedSmooth + CONTACT.ESCAPE_V * 0.3)
     return true
 end
 
@@ -1264,8 +1353,9 @@ local function mainHeartbeat(dtRaw)
         _lastFrameT = now
 
         refreshFrameCache(myPos, dt, now)
-        updateRing(root)             -- anillo de rango: sigue al personaje (barato: 1 CFrame/frame)
-        updatePreDetect(myPos, now)  -- 2º radio: informa y prepara, NO mueve
+        updateRing(root)
+        updatePreDetect(myPos, now)
+        updateHighlights(myPos)      -- ★ v10.0: highlight rojo a jugadores en radio
 
         -- ── BLINDAJE: SOLO cuando estas anclado (no estorbar fly/tp) ──
         if anchored and home then
@@ -1318,15 +1408,14 @@ local function mainHeartbeat(dtRaw)
             if push.Magnitude > maxStep then push = push.Unit * maxStep end
 
             if not pathClear(myPos, push.Unit) then
-                noclipUntil = os.clock() + 0.25
+                noclipUntil = os.clock() + 0.5
             end
 
-            -- ★ v8.3: escape vertical también en modo ancla
             local anchorSafe = math.max(ANCHOR.CLEAR_DIST, activeMode and modeSafeDistance(activeMode) or 0)
             local vStep = computeVerticalEscape(myPos, anchorSafe, dt, VERT.ESCAPE_V)
             local destPos, finalY = resolveMove(myPos, push, myPos.Y + vStep)
-            root.CFrame = CFrame.new(destPos.X, finalY, destPos.Z)
-                        * CFrame.Angles(0, math.rad(root.Orientation.Y), 0)
+            -- ★ v10.0: smoothApply → regreso al ancla siempre fluido
+            smoothApply(root, destPos.X, finalY, destPos.Z)
             return
         end
 
@@ -1338,76 +1427,103 @@ local function mainHeartbeat(dtRaw)
         -- ponderar por comportamiento. Los flags no deciden SI evadís — solo hacia dónde.
         local nearest = nearestThreat(myPos)
 
-        -- histéresis: al evadir seguimos hasta safe*EXIT_FACTOR (no titubea en el borde)
+        -- histéresis estable (sin expansión por flags — scoring ya pondera amenazas;
+        -- la expansión causaba trigger flickering cuando flags caducaban)
         local trigger = evading and (safeD * SMART.EXIT_FACTOR) or safeD
         if nearest >= trigger then
+            -- ★ v9.1: frenado GRADUAL al salir de evasión — no cortar de golpe.
+            -- Sigue un frame más con velocidad decayendo, así el personaje desacelera
+            -- en vez de clavarse en seco (que se veía como un tirón).
+            if speedSmooth > 5 then
+                speedSmooth = speedSmooth * math.max(0, 1 - dt / SMOOTH.FALL_TAU * 0.3)
+                if lastEscapeDir then
+                    local brakeStep = speedSmooth * dt
+                    local destPos = myPos + lastEscapeDir * brakeStep
+                    smoothApply(root, destPos.X, myPos.Y, destPos.Z)
+                end
+                if speedSmooth <= 5 then
+                    evading, lastEscapeDir, stuckTime, lastFramePos = false, nil, 0, nil
+                    speedSmooth = 0
+                    evadeStartT = 0
+                end
+                return
+            end
             evading, lastEscapeDir, stuckTime, lastFramePos = false, nil, 0, nil
             speedSmooth = 0
+            evadeStartT = 0
             return
         end
 
-        -- ★ arranque instantáneo: si la pre-detección ya dejó una ruta lista, la usamos
-        -- como rumbo previo => el primer frame de evasión ya sale derecho (0 latencia).
         if not evading and preparedDir then lastEscapeDir = preparedDir end
+        if not evading then evadeStartT = now end
         evading = true
 
-        -- ★★ v8.2 · URGENCIA DINÁMICA: escala con el radio de protección.
-        -- El bug de v8.0-v8.1: PANIC_R fijo en 18 studs. Con radio=200, la urgencia
-        -- era 0 entre 200 y 18 studs → te movías a velocidad baja el 91% del recorrido.
-        -- Un speed hacker cerraba esa distancia sin que el script acelerara jamás.
-        -- FIX: panicAt = 35% del radio de seguridad (mínimo HARD_R+1). Con radio=200
-        -- el pánico arranca a 70 studs; con radio=350 arranca a 122. "Less" (safe=8)
-        -- sigue siendo panicAt=5 → nunca da saltos innecesarios.
-        local panicAt = math.max(CONTACT.HARD_R + 1, safeD * 0.35)
-        local urgency = math.clamp(
+        -- urgencia SUAVIZADA — filtro exponencial elimina flicker en el borde
+        local panicAt = math.max(CONTACT.HARD_R + 1, safeD * 0.38)
+        local rawUrg = math.clamp(
             (panicAt - nearest) / math.max(panicAt - CONTACT.HARD_R, 0.1), 0, 1)
+        urgencySmooth = urgencySmooth + (rawUrg - urgencySmooth) * (1 - math.exp(-dt / 0.06))
+        local urgency = urgencySmooth
 
-        -- repulsión clásica: semilla de dirección + medida de fuerza (ahora en studs/s)
-        local totalPush = Vector3.zero
+        -- repulsión con sesgo tangencial: amenaza pasiva → orbitar, activa → huir
+        local pushSeed = Vector3.zero
         for _, o in ipairs(_others) do
             local flat = Vector3.new(myPos.X - o.p.X, 0, myPos.Z - o.p.Z)
             local dist = flat.Magnitude + o.bias
             if dist < trigger and flat.Magnitude > 0.1 then
-                totalPush = totalPush + flat.Unit * ((1 - dist / trigger) * config.MAX_SPEED)
+                local weight = 1 - dist / trigger
+                local radial = flat.Unit
+                local closing = math.max(0, o.v:Dot(radial))
+                local cFact = math.clamp(closing / 25, 0, 1)
+                local tangent = Vector3.new(-radial.Z, 0, radial.X)
+                if lastEscapeDir and tangent:Dot(lastEscapeDir) < 0 then
+                    tangent = -tangent
+                end
+                local seedDir = radial * cFact + tangent * (1 - cFact)
+                if seedDir.Magnitude > 0.01 then seedDir = seedDir.Unit end
+                pushSeed = pushSeed + seedDir * weight
             end
         end
 
-        -- ★★ v8.2 · VELOCIDAD MÍNIMA DINÁMICA: con radio=200, MIN_V=21 es ridículo.
-        -- La velocidad base ahora escala: mínimo 40% de MAX_SPEED cuando alguien
-        -- entró en tu radio. Así con More a 720 el piso es 288 studs/s (antes 21).
-        local MIN_V = math.max(21, config.MAX_SPEED * 0.4)
-        local wantSpeed = math.min(totalPush.Magnitude, config.MAX_SPEED)
-        if wantSpeed < MIN_V then
-            wantSpeed = math.max(MIN_V, (1 - nearest / trigger) * config.MAX_SPEED)
-        end
-        -- ★★ v8.2: la urgencia escala LINEALMENTE (antes cuadrática: urgency^2).
-        -- Con cuadrática, urgencia 0.5 solo daba 25% de boost. Ahora da 50%.
+        -- ★★ v10.0: velocidad COMPLETAMENTE proporcional al cierre.
+        -- Si nadie se mueve hacia ti, el escape es un deslizamiento suave.
+        -- Si te cierran rápido, la velocidad sube proporcionalmente pero siempre
+        -- controlada por el tau de suavizado.
+        local closingFactor = math.clamp(_maxClosingSmooth / 30, 0, 1)
+        local gentleSpeed = math.max(20, config.MAX_SPEED * 0.04)
+        local activeSpeed = math.max(config.MAX_SPEED, _maxClosingSmooth * 1.3)
+        local effectiveMax = gentleSpeed + (activeSpeed - gentleSpeed) * closingFactor
+        local MIN_V = math.max(8, gentleSpeed * 0.5)
+        local wantSpeed = math.max(MIN_V, (1 - nearest / trigger) * effectiveMax)
         if urgency > 0 then
-            wantSpeed = wantSpeed + (CONTACT.ESCAPE_V - wantSpeed) * urgency
+            wantSpeed = wantSpeed + (CONTACT.ESCAPE_V - wantSpeed) * urgency * closingFactor
         end
 
-        -- ★ rampa: acelera y frena progresivo (nada de saltos de 0 a full de golpe).
-        -- ★ v8.0: exponencial por constante de tiempo en vez de un factor por frame.
-        -- El viejo `x += (want-x) * 0.35` aplicaba 0.35 por FRAME, así que a 144fps la
-        -- rampa era 2,4× más rápida que a 60. Con tau + dt la curva es la misma en
-        -- cualquier máquina. En urgencia tau colapsa: la seguridad manda sobre la estética.
+        -- momentum moderado
+        local evadeDuration = now - evadeStartT
+        if evadeDuration > 1.0 then
+            local momentumBoost = math.min((evadeDuration - 1.0) * 0.05, 0.25)
+            wantSpeed = wantSpeed * (1 + momentumBoost)
+        end
+
+        -- suavizado con tau largo (rampas lentas = sin cambios bruscos de velocidad)
         local tau = (wantSpeed > speedSmooth) and SMOOTH.RISE_TAU or SMOOTH.FALL_TAU
-        tau = math.max(tau * (1 - urgency), 1e-4)
+        local urgScale = math.max(0.4, 1 - urgency * 0.6)
+        tau = math.max(tau * urgScale, 0.05)
         speedSmooth = speedSmooth + (wantSpeed - speedSmooth) * (1 - math.exp(-dt / tau))
 
         local moveSpeed = math.max(speedSmooth, MIN_V)
         local stepLen   = moveSpeed * dt
 
         -- elegir la MEJOR ruta (no la más obvia): escapa de flanqueos, esquiva paredes
-        local dir, clear = bestEscapeDir(myPos, totalPush, moveSpeed)
+        local dir, clear = bestEscapeDir(myPos, pushSeed, moveSpeed)
         if not dir then return end
         if not clear then
-            noclipUntil = now + 0.25
+            noclipUntil = now + 0.5
         end
 
-        -- ★ giro limitado (anti-latigazo). El límite se abre con la urgencia.
-        -- ★ v8.0: grados/s × dt = lo que puede girar ESTE frame (antes: grados/frame,
-        -- o sea 2,4× más latigazo en un monitor de 144Hz que en uno de 60).
+        -- ★★ v9.1: SIEMPRE limita el giro — urgency solo lo relaja, nunca lo elimina.
+        -- Así no hay latigazos de dirección ni con alguien encima.
         local maxTurn = (SMOOTH.TURN_MAX + (SMOOTH.TURN_PANIC - SMOOTH.TURN_MAX) * urgency) * dt
         dir = limitTurn(lastEscapeDir, dir, maxTurn)
 
@@ -1416,7 +1532,7 @@ local function mainHeartbeat(dtRaw)
         if lastFramePos and (myPos - lastFramePos).Magnitude < stepLen * 0.25 then
             stuckTime = stuckTime + dt
             if stuckTime >= SMART.STUCK_TIME then
-                noclipUntil   = now + 0.35
+                noclipUntil   = now + 0.6
                 lastEscapeDir = nil     -- re-decidir ruta desde cero
                 stuckTime     = 0
             end
@@ -1428,26 +1544,26 @@ local function mainHeartbeat(dtRaw)
 
         local destPos, finalY = resolveMove(myPos, dir * stepLen)
 
-        -- ★ v8.3 · ESCAPE VERTICAL del cerebro: complementa la ruta horizontal con Y
+        -- escape vertical SUAVIZADO (anti-jitter en Y)
         local vStep = computeVerticalEscape(myPos, trigger, dt, VERT.ESCAPE_V)
-        -- urgencia amplifica el escape vertical igual que el horizontal
         if urgency > 0 then
             vStep = vStep + (computeVerticalEscape(myPos, trigger, dt, VERT.PANIC_V) - vStep) * urgency
         end
-        finalY = finalY + vStep
+        local vRate = (dt > 0.0001) and (vStep / dt) or 0
+        vertEscapeSmooth = vertEscapeSmooth + (vRate - vertEscapeSmooth) * (1 - math.exp(-dt / 0.10))
+        finalY = finalY + vertEscapeSmooth * dt
 
-        -- ★ RED FINAL: si el destino calculado aún deja a alguien dentro del suelo duro,
-        -- se alarga el paso lo justo para salir. El movimiento nunca termina en contacto.
+        -- red final: si el destino aún deja contacto, alarga el paso
         local need = CONTACT.HARD_R + CONTACT.BUFFER
         if nearest3D(destPos) < CONTACT.HARD_R then
             local ext = pushOutStep(myPos, dir, need)
             destPos, finalY = resolveMove(myPos, dir * math.max(ext, stepLen))
             finalY = finalY + vStep
-            noclipUntil = now + 0.25
+            noclipUntil = now + 0.5
         end
 
-        root.CFrame = CFrame.new(destPos.X, finalY, destPos.Z)
-                    * CFrame.Angles(0, math.rad(root.Orientation.Y), 0)
+        -- ★ v10.0: smoothApply → movimiento siempre fluido, sin saltos
+        smoothApply(root, destPos.X, finalY, destPos.Z)
     end)
 end
 
@@ -1563,8 +1679,8 @@ buildUI = function(firstBuild)
     Y.slider    = y;                    y = y + SLD_H + SEC
     Y.secDetect = y;                    y = y + LBL_H + 6
     Y.pre       = y;                    y = y + ROW_H + GAP
-    Y.radius    = y;                    y = y + ROW_H + 10
-    Y.hint      = y;                    y = y + LBL_H + 12
+    Y.radius    = y;                    y = y + ROW_H + GAP
+    Y.hint      = y;                    y = y + LBL_H + 22
     local BODY_H = y
     local FULL_H = HEAD_H + BODY_H
 
@@ -1904,7 +2020,7 @@ buildUI = function(firstBuild)
         corner(tick, 2)
 
         local l = Instance.new("TextLabel", parent)
-        l.Size                   = UDim2.new(1, -2 * PAD - 10, 0, LBL_H)
+        l.Size                   = UDim2.new(0.5, -PAD, 0, LBL_H)
         l.Position               = UDim2.new(0, PAD + 10, 0, posY)
         l.BackgroundTransparency = 1
         l.Text                   = string.upper(text)
@@ -1912,24 +2028,34 @@ buildUI = function(firstBuild)
         l.Font                   = Enum.Font.GothamBold
         l.TextSize               = 11
         l.TextXAlignment         = Enum.TextXAlignment.Left
+        l.TextTruncate           = Enum.TextTruncate.AtEnd
         return l
     end
 
-    -- ════════════ COMPONENTE: FILA CON SWITCH ════════════
+    -- ════════════ COMPONENTE: FILA CON SWITCH (Geist-style) ════════════
     -- Devuelve { row, setOn(state), setSub(text), setEnabled(bool) }
+    local KNOB_W, KNOB_H     = 18, 18
+    local KNOB_STRETCH_W     = 24      -- ancho durante transición (pill stretch)
+    local TRACK_W, TRACK_H   = 44, 24
+    local KNOB_PAD            = 3      -- padding interno del track
+    local DUR_SWITCH          = 0.28   -- duración principal del slide
+    local DUR_STRETCH         = 0.12   -- duración del stretch/unsquish
+    local EASE_SPRING = Enum.EasingStyle.Back       -- rebote de llegada
+    local EASE_SMOOTH = Enum.EasingStyle.Quint      -- para color y glow
+
     local function makeSwitchRow(parent, title, subtitle, posY, onToggle)
         local row = Instance.new("TextButton", parent)
         row.Size                   = UDim2.new(1, -2 * PAD, 0, ROW_H)
         row.Position               = UDim2.new(0, PAD, 0, posY)
-        row.BackgroundColor3       = C.ROW      -- color SÓLIDO: nada de "multiply" de UIGradient
+        row.BackgroundColor3       = C.ROW
         row.BackgroundTransparency = 0.0
         row.BorderSizePixel        = 0
         row.Text                   = ""
         row.AutoButtonColor        = false
         row.AutoLocalize           = false
         corner(row, R.CARD)
-        local rowStroke = glassStroke(row, 0.6, 1.2)   -- borde cristal con degradado
-        addSpecular(row, 1, 1, 0.65)                   -- filo de luz superior
+        local rowStroke = glassStroke(row, 0.6, 1.2)
+        addSpecular(row, 1, 1, 0.65)
         local rowScale = Instance.new("UIScale", row); rowScale.Scale = 1
 
         local tl = Instance.new("TextLabel", row)
@@ -1957,46 +2083,67 @@ buildUI = function(firstBuild)
             subLabel.TextTruncate           = Enum.TextTruncate.AtEnd
         end
 
-        -- switch (track + knob)
+        -- ── track (pista del switch) ──
         local trackSw = Instance.new("Frame", row)
-        trackSw.Size                   = UDim2.new(0, 44, 0, 24)
-        trackSw.Position               = UDim2.new(1, -56, 0.5, -12)
+        trackSw.Size                   = UDim2.new(0, TRACK_W, 0, TRACK_H)
+        trackSw.Position               = UDim2.new(1, -56, 0.5, -TRACK_H / 2)
         trackSw.BackgroundColor3       = C.OFF
         trackSw.BorderSizePixel        = 0
-        corner(trackSw, 12)
+        corner(trackSw, TRACK_H / 2)
 
-        local trackGlow = Instance.new("UIStroke", trackSw)   -- halo del track cuando está ON
-        trackGlow.Color = C.ON_GLOW; trackGlow.Thickness = 6; trackGlow.Transparency = 1
-
+        -- ── knob (bolita del switch) ──
         local knob = Instance.new("Frame", trackSw)
-        knob.Size                   = UDim2.new(0, 18, 0, 18)
-        knob.Position               = UDim2.new(0, 3, 0.5, -9)
+        knob.Size                   = UDim2.new(0, KNOB_W, 0, KNOB_H)
+        knob.Position               = UDim2.new(0, KNOB_PAD, 0.5, -KNOB_H / 2)
         knob.BackgroundColor3       = C.WHITE
         knob.BorderSizePixel        = 0
-        knob.ZIndex                 = 2
-        corner(knob, 9)
-        local knobGlow = Instance.new("UIStroke", knob)   -- glow verde cuando está ON
-        knobGlow.Color = C.ON_GLOW; knobGlow.Thickness = 5; knobGlow.Transparency = 1
+        knob.ZIndex                 = 3
+        corner(knob, KNOB_H / 2)
 
         local state    = false
         local disabled = false
+        local transitioning = false
+
         local function setOn(on, instant)
+            if state == on and not instant then return end
             state = on
-            local kPos = on and UDim2.new(1, -21, 0.5, -9) or UDim2.new(0, 3, 0.5, -9)
-            local tCol = on and C.ON or C.OFF
+            local offX  = on and (TRACK_W - KNOB_W - KNOB_PAD) or KNOB_PAD
+            local kPos  = UDim2.new(0, offX, 0.5, -KNOB_H / 2)
+            local tCol  = on and C.ON or C.OFF
+
             if instant then
-                knob.Position = kPos; trackSw.BackgroundColor3 = tCol
-                knobGlow.Transparency  = on and 0.45 or 1
-                trackGlow.Transparency = on and 0.55 or 1
-            else
-                tw(knob, { Position = kPos }, DUR_MED, EASE_POP)
-                tw(trackSw, { BackgroundColor3 = tCol }, DUR_FAST)
-                tw(knobGlow,  { Transparency = on and 0.45 or 1 }, DUR_MED)
-                tw(trackGlow, { Transparency = on and 0.55 or 1 }, DUR_MED)
+                knob.Size     = UDim2.new(0, KNOB_W, 0, KNOB_H)
+                knob.Position = kPos
+                trackSw.BackgroundColor3 = tCol
+                return
             end
+
+            if transitioning then return end
+            transitioning = true
+
+            -- FASE 1: stretch del knob (se alarga en dirección del movimiento)
+            local stretchX = on and KNOB_PAD or (TRACK_W - KNOB_STRETCH_W - KNOB_PAD)
+            tw(knob, {
+                Size     = UDim2.new(0, KNOB_STRETCH_W, 0, KNOB_H),
+                Position = UDim2.new(0, stretchX, 0.5, -KNOB_H / 2)
+            }, DUR_STRETCH, Enum.EasingStyle.Quad)
+
+            -- color del track cambia suave
+            tw(trackSw, { BackgroundColor3 = tCol }, DUR_SWITCH, EASE_SMOOTH)
+
+            -- FASE 2: slide + unsquish (después del stretch)
+            task.delay(DUR_STRETCH, function()
+                pcall(function()
+                    tw(knob, {
+                        Size     = UDim2.new(0, KNOB_W, 0, KNOB_H),
+                        Position = kPos
+                    }, DUR_SWITCH - DUR_STRETCH, EASE_SPRING)
+                end)
+            end)
+
+            task.delay(DUR_SWITCH + 0.02, function() transitioning = false end)
         end
 
-        -- estado DISABLED (apaga la fila: no responde y se atenúa)
         local function setEnabled(en)
             disabled = not en
             row.Active   = en
@@ -2007,22 +2154,36 @@ buildUI = function(firstBuild)
             trackSw.BackgroundColor3 = (not en) and C.DISABLED or (state and C.ON or C.OFF)
         end
 
-        -- estados Idle/Hover/Press con microanimaciones (sin tocar FPS)
+        -- Idle/Hover/Press con microanimaciones
         trackUI(row.MouseEnter:Connect(function()
             if disabled then return end
             tw(row, { BackgroundColor3 = C.ROW_HOV, BackgroundTransparency = 0.0 }, DUR_FAST)
             tw(rowScale, { Scale = 1.015 }, DUR_FAST, EASE_POP)
             tw(rowStroke, { Transparency = 0.3 }, DUR_FAST)
+            -- knob hover: sutil scale up
+            tw(knob, { Size = UDim2.new(0, KNOB_W + 2, 0, KNOB_H + 2) }, DUR_FAST, EASE_POP)
         end))
         trackUI(row.MouseLeave:Connect(function()
             if disabled then return end
             tw(row, { BackgroundColor3 = C.ROW, BackgroundTransparency = 0.0 }, DUR_FAST)
             tw(rowScale, { Scale = 1 }, DUR_FAST)
             tw(rowStroke, { Transparency = 0.6 }, DUR_FAST)
+            if not transitioning then
+                tw(knob, { Size = UDim2.new(0, KNOB_W, 0, KNOB_H) }, DUR_FAST)
+            end
         end))
         trackUI(row.MouseButton1Down:Connect(function()
             if disabled then return end
             tw(rowScale, { Scale = 0.975 }, DUR_FAST)
+            -- press: pre-stretch hint en dirección del próximo estado
+            if not transitioning then
+                local hintW = KNOB_W + 4
+                local hintX = state and (TRACK_W - hintW - KNOB_PAD + 2) or (KNOB_PAD - 2)
+                tw(knob, {
+                    Size     = UDim2.new(0, hintW, 0, KNOB_H),
+                    Position = UDim2.new(0, math.max(KNOB_PAD - 1, hintX), 0.5, -KNOB_H / 2)
+                }, DUR_FAST, Enum.EasingStyle.Quad)
+            end
         end))
         trackUI(row.MouseButton1Up:Connect(function()
             if disabled then return end
@@ -2042,6 +2203,10 @@ buildUI = function(firstBuild)
         if activeMode == modeKey then activeMode = nil else activeMode = modeKey end
         evading, lastEscapeDir, stuckTime, lastFramePos = false, nil, 0, nil
         speedSmooth = 0
+        evadeStartT = 0
+        maxClosingSpd = 0
+        urgencySmooth = 0
+        vertEscapeSmooth = 0
         for _, e in ipairs(modeButtons) do
             e.setOn(activeMode == e.modeKey)
         end
@@ -2061,14 +2226,15 @@ buildUI = function(firstBuild)
     sectionLabel(body, "ANCLA INTELIGENTE", Y.secAnchor)
 
     local wpStatus = Instance.new("TextLabel", body)
-    wpStatus.Size                   = UDim2.new(0, 130, 0, LBL_H)
-    wpStatus.Position               = UDim2.new(1, -(PAD + 130), 0, Y.secAnchor)
+    wpStatus.Size                   = UDim2.new(0, 105, 0, LBL_H)
+    wpStatus.Position               = UDim2.new(1, -(PAD + 105), 0, Y.secAnchor)
     wpStatus.BackgroundTransparency = 1
     wpStatus.Text                   = "Sin ancla"
     wpStatus.TextColor3             = C.TEXT_LO
     wpStatus.Font                   = Enum.Font.GothamMedium
     wpStatus.TextSize               = 10
     wpStatus.TextXAlignment         = Enum.TextXAlignment.Right
+    wpStatus.TextTruncate           = Enum.TextTruncate.AtEnd
 
     updateAnchorStatus = function()
         if anchored and home then
@@ -2176,14 +2342,22 @@ buildUI = function(firstBuild)
     end
     layoutSlider()
 
+    local SLIDER_STEP = 5    -- granularidad: saltos de 5 studs (reduce sensibilidad)
+    local sliderSmooth = ANCHOR.RADIUS  -- valor interpolado para suavizar movimiento
+
     local function setFromX(px)
         local w   = math.max(trackBar.AbsoluteSize.X, 1)
         local rel = math.clamp((px - trackBar.AbsolutePosition.X) / w, 0, 1)
-        local v   = math.floor(RMIN + rel * (RMAX - RMIN) + 0.5)   -- redondeo a 1 stud
+        local raw = RMIN + rel * (RMAX - RMIN)
+        local v   = math.clamp(
+            math.floor(raw / SLIDER_STEP + 0.5) * SLIDER_STEP,
+            RMIN, RMAX
+        )
         if v ~= ANCHOR.RADIUS then
             ANCHOR.RADIUS = v
+            sliderSmooth = v
             layoutSlider()
-            _ringR = -1               -- fuerza re-tamaño del anillo (si está encendido) el próximo frame
+            _ringR = -1
         end
     end
 
@@ -2191,15 +2365,16 @@ buildUI = function(firstBuild)
     trackUI(grab.InputBegan:Connect(function(i)
         if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
             sliding = true
-            _panelDrag = false   -- corta el drag del panel para que no se peleen
-            tw(knob, { Size = UDim2.new(0, 20, 0, 20), Position = UDim2.new(knob.Position.X.Scale, -10, 0.5, -10) }, DUR_FAST, EASE_POP)
-            tw(knobHalo, { Transparency = 0.35, Thickness = 7 }, DUR_FAST)   -- feedback en vivo al agarrar
+            _panelDrag = false
+            local curF = math.clamp((ANCHOR.RADIUS - RMIN) / (RMAX - RMIN), 0, 1)
+            tw(knob, { Size = UDim2.new(0, 20, 0, 20), Position = UDim2.new(curF, -10, 0.5, -10) }, DUR_FAST, EASE_POP)
+            tw(knobHalo, { Transparency = 0.35, Thickness = 7 }, DUR_FAST)
             setFromX(i.Position.X)
         end
     end))
     trackUI(UserInputService.InputChanged:Connect(function(i)
         if not sliding then return end
-        _panelDrag = false   -- seguro extra: mientras deslizas el slider, el panel NO se mueve
+        _panelDrag = false
         if i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch then
             setFromX(i.Position.X)
         end
@@ -2207,9 +2382,11 @@ buildUI = function(firstBuild)
     trackUI(UserInputService.InputEnded:Connect(function(i)
         if sliding and (i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch) then
             sliding = false
+            ANCHOR.RADIUS = math.clamp(ANCHOR.RADIUS, RMIN, RMAX)
+            layoutSlider()
             local f = math.clamp((ANCHOR.RADIUS - RMIN) / (RMAX - RMIN), 0, 1)
             tw(knob, { Size = UDim2.new(0, 16, 0, 16), Position = UDim2.new(f, -8, 0.5, -8) }, DUR_FAST, EASE_POP)
-            tw(knobHalo, { Transparency = 0.7, Thickness = 5 }, DUR_MED)   -- vuelve a reposo
+            tw(knobHalo, { Transparency = 0.7, Thickness = 5 }, DUR_MED)
         end
     end))
 
@@ -2248,11 +2425,12 @@ buildUI = function(firstBuild)
     hint.Size                   = UDim2.new(1, -2 * PAD, 0, LBL_H)
     hint.Position               = UDim2.new(0, PAD, 0, Y.hint)
     hint.BackgroundTransparency = 1
-    hint.Text                   = "Pre-detección = aviso anticipado · Radio = alcance real"
+    hint.Text                   = "Pre-detección = aviso · Radio = alcance"
     hint.TextColor3             = C.TEXT_LO
     hint.Font                   = Enum.Font.Gotham
     hint.TextSize               = 10
     hint.TextXAlignment         = Enum.TextXAlignment.Left
+    hint.TextTruncate           = Enum.TextTruncate.AtEnd
 
     -- ════════════ DOT DE ESTADO GLOBAL ════════════
     updateGlobalDot = function()
@@ -2415,9 +2593,16 @@ track(LocalPlayer.CharacterAdded:Connect(function()
     anchored, home, lastPos, safeY, lastSafePos = false, nil, nil, nil, nil
     evading, lastEscapeDir, stuckTime, lastFramePos = false, nil, 0, nil
     speedSmooth = 0
+    evadeStartT = 0
+    maxClosingSpd = 0
+    urgencySmooth = 0
+    vertEscapeSmooth = 0
     preAlert, preCount, preNearest, preClosing, preTag, preparedDir =
         false, 0, math.huge, 0, nil, nil
-    table.clear(_tracks)   -- ★ v8.0: los tracks se rehacen solos en el próximo frame
+    table.clear(_tracks)
+    -- ★ v10.0: limpiar highlights al respawnear
+    for _, hl in pairs(_highlights) do pcall(function() hl:Destroy() end) end
+    _highlights = {}
     syncUI()
 end))
 
@@ -2441,4 +2626,4 @@ task.spawn(function()
     end
 end)
 
-print("KEEP DISTANCE v8.3 cargado · ESCAPE VERTICAL 3D · VERT " .. VERT.ESCAPE_V .. "/" .. VERT.PANIC_V .. " studs/s · SUELO DURO 3D (" .. CONTACT.HARD_R .. " studs) · escape " .. CONTACT.ESCAPE_V .. " studs/s · predicción " .. DETECT.PREDICT_TIME .. "+" .. DETECT.PREDICT_ADAPT .. "s · ghost " .. DETECT.HOLD_TIME .. "s · comportamiento RAY×" .. BEHAV.RAY_BUDGET .. " · PRE +" .. PRE.EXTRA .. " studs · VERT_UP " .. DETECT.VERT_UP .. " · VERT_DOWN " .. DETECT.VERT_DOWN)
+print("KEEP DISTANCE v10.0 · MOVIMIENTO FLUIDO · max " .. SMOOTH.MAX_FRAME_DIST .. " studs/frame · escape " .. CONTACT.ESCAPE_V .. " studs/s · HARD FLOOR " .. CONTACT.HARD_R_BASE .. "-" .. CONTACT.HARD_R_MAX .. " · giro " .. SMOOTH.TURN_MAX .. "-" .. SMOOTH.TURN_PANIC .. "°/s · HIGHLIGHT ROJO · GROUND CLAMP · closing decay " .. SMOOTH.CLOSING_DECAY .. "s")
