@@ -36,6 +36,7 @@ local UserInputService = game:GetService("UserInputService")
 local LocalPlayer      = Players.LocalPlayer
 
 local SESSION = {}
+local _PREV_SESSION = _G.__KEEP_DISTANCE_SESSION   -- ★ v10.1: sesión vieja (para matarla en el cleanup)
 _G.__KEEP_DISTANCE_SESSION = SESSION
 
 -- ════════════ BLINDAJE (config) ════════════
@@ -118,6 +119,8 @@ local function selfDestruct()
     if _gui then pcall(function() _gui:Destroy() end) end
     if _G.__KEEP_DISTANCE_GUI == _gui then _G.__KEEP_DISTANCE_GUI = nil end
 end
+
+SESSION.destroy = selfDestruct   -- ★ v10.1: la próxima versión puede matarnos al instante
 
 -- ¿Seguimos siendo la sesión válida?
 --  • token == nuestro  -> sí
@@ -231,7 +234,8 @@ local SMOOTH = {
     TURN_PANIC     = 1800,   -- ★ v10.0: 4200→1800 · emergencia controlada (~30°/frame)
     RISE_TAU       = 0.20,   -- ★ v10.0: 0.10→0.20 · rampa de aceleración ~12 frames
     FALL_TAU       = 0.25,   -- ★ v10.0: 0.14→0.25 · frenado muy gradual
-    MAX_FRAME_DIST = 6,      -- ★ v10.0: NUEVO · máx studs por frame (anti-teleport absoluto)
+    MAX_SPEED_CAP  = 2400,   -- ★ v10.1: tope en studs/SEGUNDO (escala con dt → igual a cualquier fps)
+    MAX_FRAME_DIST = 45,     -- ★ v10.1: techo absoluto por frame (red anti-salto ante dt raros)
     CLOSING_DECAY  = 0.06,   -- ★ v10.0: NUEVO · tau del decay de closing speed
 }
 
@@ -497,6 +501,8 @@ local _excludeList = {}
 local _others      = {}   -- ★ v8.0: solo los RELEVANTES (recortados por scanRadius)
 local _tracks      = {}   -- [player] = track
 local _rayLeft     = 0    -- presupuesto de rayos de comportamiento que queda este frame
+local _plrList     = {}   -- ★ v10.1: lista de jugadores del frame (reutilizada)
+local _inRange     = {}   -- ★ v10.1: buffer reutilizado de highlights
 local _rayParams   = RaycastParams.new()
 _rayParams.FilterType = Enum.RaycastFilterType.Exclude
 
@@ -721,7 +727,9 @@ local function updateBehavior(tr, raw, vel, myPos, dt, now, jumped)
     tr.threat = t
 
     -- ★ v10.0: alimentar closing speed suavizada (sube rápido, baja gradual)
-    if closing > _maxClosingSmooth then _maxClosingSmooth = closing end
+    -- ★ v10.1: solo cuenta quien está cerca de tu radio (no un corredor a 400 studs)
+    local relR = (activeMode and modeSafeDistance(activeMode) or ANCHOR.CLEAR_DIST) * SMART.EXIT_FACTOR * 1.5
+    if d < relR and closing > _maxClosingSmooth then _maxClosingSmooth = closing end
     maxClosingSpd = _maxClosingSmooth
 
     return closing
@@ -807,17 +815,23 @@ local function refreshFrameCache(myPos, dt, now)
     -- Va primero y aparte: la capa de comportamiento lanza rayos DENTRO del pase 2 y
     -- necesita el filtro ya puesto. Si no, sus rayos chocarían contra los propios
     -- jugadores y todo el mundo parecería estar detrás de una pared (noclip everywhere).
-    table.clear(_excludeList)
-    for _, plr in ipairs(Players:GetPlayers()) do
+    _plrList = Players:GetPlayers()
+    local n, changed = 0, false
+    for _, plr in ipairs(_plrList) do
         local ch = plr.Character
         -- ★ v7.1: si su Character = nil, intentamos rescatarlo del Workspace
         if not ch and plr ~= LocalPlayer and DETECT.ORPHAN_SCAN then
             ch = findOrphanChar(plr.Name)
         end
         if plr ~= LocalPlayer then getTrack(plr).char = ch end
-        if ch then _excludeList[#_excludeList + 1] = ch end
+        if ch then
+            n = n + 1
+            if _excludeList[n] ~= ch then _excludeList[n] = ch; changed = true end
+        end
     end
-    _rayParams.FilterDescendantsInstances = _excludeList
+    for i = #_excludeList, n + 1, -1 do _excludeList[i] = nil; changed = true end
+    -- ★ v10.1: solo reasignar el filtro si cambió (la asignación copia la lista)
+    if changed then _rayParams.FilterDescendantsInstances = _excludeList end
 
     -- ── PASE 2: tracks + comportamiento + recorte ──
     local rScan2 = scanRadius(myPos) ^ 2   -- al cuadrado: nos ahorramos la raíz por jugador
@@ -899,31 +913,36 @@ end
 --   genera escape Y puro; amenaza diagonal genera escape Y parcial.
 -- · Urgencia máxima: cuanto más cerca, más rápido el escape vertical.
 -- `safeD` = radio de detección activo. `escapeV` = velocidad vertical máxima (studs/s).
-local function computeVerticalEscape(myPos, safeD, dt, escapeV)
-    local vertForce = 0
+-- ★ v10.1: fuerza NORMALIZADA [-1,1] (se calcula una vez y se escala por escapeV)
+local function verticalForceNorm(myPos, safeD)
+    local s = 0
+    local mx, my, mz = myPos.X, myPos.Y, myPos.Z
     for _, o in ipairs(_others) do
-        local off = myPos - o.p
-        local d3D = off.Magnitude
+        local ox, oy, oz = mx - o.p.X, my - o.p.Y, mz - o.p.Z
+        local d3D = math.sqrt(ox * ox + oy * oy + oz * oz)
         if d3D > 0.1 and d3D < safeD then
-            local vertRatio = math.abs(off.Y) / d3D
+            local vertRatio = math.abs(oy) / d3D
             if vertRatio > VERT.THRESHOLD then
-                local sign = (off.Y >= 0) and 1 or -1
-                local intensity = (1 - d3D / safeD) * vertRatio * vertRatio
-                -- ★★ FIX v9.0: v8.3 dividía por threat — cuanto más peligroso, MENOS
-                -- escapaba. Ahora MULTIPLICA: más peligroso = escape más fuerte.
-                vertForce = vertForce + sign * intensity * escapeV * o.threat
+                local sign = (oy >= 0) and 1 or -1
+                s = s + sign * (1 - d3D / safeD) * vertRatio * vertRatio * o.threat
             end
         end
     end
-    vertForce = math.clamp(vertForce, -escapeV, escapeV)
-    return vertForce * dt
+    return math.clamp(s, -1, 1)
+end
+
+local function computeVerticalEscape(myPos, safeD, dt, escapeV)
+    return verticalForceNorm(myPos, safeD) * escapeV * dt
 end
 
 -- ★★ v10.0 · GROUND CLAMP: asegura que el personaje no se hunda bajo el suelo.
-local function groundClamp(pos, fallback)
+-- ★ v10.1: el rayo arranca desde la altura PREVIA (válida), no 5 studs arriba:
+-- así nunca "pisa" una plataforma o techo que tengas encima.
+local function groundClamp(pos, prevY)
+    local top = math.max(prevY or pos.Y, pos.Y) + 0.5
     local ground = Workspace:Raycast(
-        Vector3.new(pos.X, pos.Y + 5, pos.Z),
-        Vector3.new(0, -(GROUND_CHECK + 5), 0),
+        Vector3.new(pos.X, top, pos.Z),
+        Vector3.new(0, -(top - pos.Y + GROUND_CHECK), 0),
         _rayParams
     )
     if ground and pos.Y < ground.Position.Y then
@@ -935,11 +954,15 @@ end
 -- ★★ v10.0 · SMOOTH APPLY: mueve el root suavemente, clampeando el desplazamiento
 -- máximo por frame. NUNCA se mueve más de MAX_FRAME_DIST studs en un frame.
 -- Esto elimina TODOS los teleports y saltos bruscos de raíz.
-local function smoothApply(root, targetX, targetY, targetZ)
+local function frameCap(dt)
+    return math.min(SMOOTH.MAX_SPEED_CAP * dt, SMOOTH.MAX_FRAME_DIST)
+end
+
+local function smoothApply(root, targetX, targetY, targetZ, dt)
     local myPos = root.Position
     local dx, dy, dz = targetX - myPos.X, targetY - myPos.Y, targetZ - myPos.Z
     local dist = math.sqrt(dx * dx + dy * dy + dz * dz)
-    local maxD = SMOOTH.MAX_FRAME_DIST
+    local maxD = frameCap(dt or 1/60)
 
     if dist > maxD and dist > 0.001 then
         local scale = maxD / dist
@@ -975,12 +998,21 @@ local function updateHighlights(myPos)
         return
     end
 
-    local inRange = {}
-    for _, plr in ipairs(Players:GetPlayers()) do
+    local inRange = _inRange
+    table.clear(inRange)
+    local now = os.clock()
+    for _, plr in ipairs(_plrList) do
         if plr ~= LocalPlayer then
             local tr = _tracks[plr]
-            if tr and tr.pos then
-                local d = Vector3.new(myPos.X - tr.pos.X, 0, myPos.Z - tr.pos.Z).Magnitude
+            local alive = true
+            if tr and tr.char then
+                local hum = tr.char:FindFirstChildOfClass("Humanoid")
+                alive = not (hum and hum.Health <= 0)
+            end
+            -- ★ v10.1: sin muertos ni datos viejos (>0.5s)
+            if tr and tr.pos and alive and (now - tr.lastT) < 0.5 then
+                local dx, dz = myPos.X - tr.pos.X, myPos.Z - tr.pos.Z
+                local d = math.sqrt(dx * dx + dz * dz)
                 if d < radius then
                     inRange[plr] = true
                     if not _highlights[plr] then
@@ -1026,19 +1058,20 @@ end
 -- (1) CONTACTO · distancia física REAL, con Y, sin bias ni pesos. Solo el suelo duro.
 --     Devuelve además el rumbo de salida y la closing speed del más cercano.
 local function nearest3D(pos)
-    local best, bestDir, bestClosing = math.huge, nil, 0
+    local best, bo = math.huge, nil
+    local px, py, pz = pos.X, pos.Y, pos.Z
     for _, o in ipairs(_others) do
-        local off = pos - o.p
-        local m   = off.Magnitude
-        if m < best then
-            best    = m
-            bestDir = Vector3.new(off.X, 0, off.Z)
-            if m > 0.1 and o.v then
-                bestClosing = math.max(0, o.v:Dot(off.Unit))
-            end
-        end
+        local q = o.p
+        local dx, dy, dz = px - q.X, py - q.Y, pz - q.Z
+        local m = dx * dx + dy * dy + dz * dz
+        if m < best then best, bo = m, o end
     end
-    if bestDir and bestDir.Magnitude > 0.05 then bestDir = bestDir.Unit else bestDir = nil end
+    if not bo then return math.huge, nil, 0 end
+    best = math.sqrt(best)
+    local off = pos - bo.p
+    local bestClosing = (best > 0.1 and bo.v) and math.max(0, bo.v:Dot(off / best)) or 0
+    local flat = Vector3.new(off.X, 0, off.Z)
+    local bestDir = (flat.Magnitude > 0.05) and flat.Unit or nil
     return best, bestDir, bestClosing
 end
 
@@ -1046,8 +1079,10 @@ end
 --     Sin ponderar por comportamiento: un flag JAMÁS cambia el trigger.
 local function nearestThreat(pos)
     local best = math.huge
+    local px, pz = pos.X, pos.Z
     for _, o in ipairs(_others) do
-        local m = Vector3.new(pos.X - o.p.X, 0, pos.Z - o.p.Z).Magnitude + o.bias
+        local dx, dz = px - o.p.X, pz - o.p.Z
+        local m = math.sqrt(dx * dx + dz * dz) + o.bias
         if m < best then best = m end
     end
     return best
@@ -1063,15 +1098,18 @@ end
 --            que te lleva contra el atacante puntuaría bien ("ya habrá pasado").
 local function scoreAt(pos, t)
     local best = math.huge
+    local px, pz = pos.X, pos.Z
+    local fut = t and t > 0
     for _, o in ipairs(_others) do
         local ox, oz
-        if t and t > 0 then
+        if fut then
             ox = o.r.X + o.v.X * t
             oz = o.r.Z + o.v.Z * t
         else
             ox, oz = o.p.X, o.p.Z
         end
-        local m = (Vector3.new(pos.X - ox, 0, pos.Z - oz).Magnitude + o.bias) / o.threat
+        local dx, dz = px - ox, pz - oz
+        local m = (math.sqrt(dx * dx + dz * dz) + o.bias) / o.threat
         if m < best then best = m end
     end
     return best
@@ -1100,6 +1138,7 @@ for i = 0, SMART.DIRS - 1 do
 end
 local _scored = {}
 for i = 1, SMART.DIRS do _scored[i] = { dir = _dirs[i], score = 0 } end
+local function _byScore(x, y) return x.score > y.score end
 
 -- Muestrea SMART.DIRS direcciones y elige la mejor ruta de escape:
 --   · puntúa qué tan lejos te deja de TODOS (no solo del más cercano)
@@ -1131,7 +1170,7 @@ local function bestEscapeDir(myPos, seed, speed)
         local e = _scored[i]
         e.dir, e.score = dir, s
     end
-    table.sort(_scored, function(x, y) return x.score > y.score end)
+    table.sort(_scored, _byScore)
     for i = 1, math.min(SMART.WALL_TRIES, SMART.DIRS) do
         if pathClear(myPos, _scored[i].dir) then return _scored[i].dir, true end
     end
@@ -1231,7 +1270,7 @@ end
 -- ★★ v10.0: HARD FLOOR DINÁMICO · SIN TELEPORT ★★
 -- El radio escala con closing speed. La respuesta es un push SUAVE a través de
 -- smoothApply (máx MAX_FRAME_DIST studs/frame). Sin teleport de emergencia.
-local function hardFloorStep(root, myPos)
+local function hardFloorStep(root, myPos, dt)
     if not (activeMode or anchored) then return false end
 
     local d, away, closingSpd = nearest3D(myPos)
@@ -1261,11 +1300,14 @@ local function hardFloorStep(root, myPos)
     if not clear then noclipUntil = os.clock() + 0.5 end
 
     local step = pushOutStep(myPos, dir, need)
-    local vStep = computeVerticalEscape(myPos, dynHardR * 3, DT_MAX, VERT.PANIC_V)
+    -- ★ v10.1: deslizamiento continuo SIEMPRE más rápido que quien te cierra (+30%)
+    local slide = math.max(CONTACT.ESCAPE_V, closingSpd * 1.3) * dt
+    step = math.min(step, slide)
+    local vStep = computeVerticalEscape(myPos, dynHardR * 3, dt, VERT.PANIC_V)
     local destPos = clampToAnchor(myPos + dir * step)
 
     -- ★ v10.0: smoothApply clampea el desplazamiento → sin saltos bruscos
-    smoothApply(root, destPos.X, myPos.Y + vStep, destPos.Z)
+    smoothApply(root, destPos.X, myPos.Y + vStep, destPos.Z, dt)
 
     evading       = true
     lastEscapeDir = dir
@@ -1333,9 +1375,8 @@ end
 
 -- ════════════ BUCLE PRINCIPAL ════════════
 local _lastFrameT = os.clock()
-local function mainHeartbeat(dtRaw)
-    if not sessionAlive() then selfDestruct() return end
-    pcall(function()
+local function heartbeatBody(dtRaw)
+    do
         local char = LocalPlayer.Character
         if not char then return end
         local root = char:FindFirstChild("HumanoidRootPart")
@@ -1391,7 +1432,7 @@ local function mainHeartbeat(dtRaw)
         end
 
         -- ── PRIORIDAD 0: SUELO DURO (nadie te toca, pase lo que pase) ──
-        if hardFloorStep(root, myPos) then return end
+        if hardFloorStep(root, myPos, dt) then return end
 
         -- ── PRIORIDAD 1: ANCLA ──
         -- ★ v7.2 FIX (bug reportado: "tarda en volver"): antes solo tiraba de
@@ -1415,7 +1456,7 @@ local function mainHeartbeat(dtRaw)
             local vStep = computeVerticalEscape(myPos, anchorSafe, dt, VERT.ESCAPE_V)
             local destPos, finalY = resolveMove(myPos, push, myPos.Y + vStep)
             -- ★ v10.0: smoothApply → regreso al ancla siempre fluido
-            smoothApply(root, destPos.X, finalY, destPos.Z)
+            smoothApply(root, destPos.X, finalY, destPos.Z, dt)
             return
         end
 
@@ -1439,7 +1480,7 @@ local function mainHeartbeat(dtRaw)
                 if lastEscapeDir then
                     local brakeStep = speedSmooth * dt
                     local destPos = myPos + lastEscapeDir * brakeStep
-                    smoothApply(root, destPos.X, myPos.Y, destPos.Z)
+                    smoothApply(root, destPos.X, myPos.Y, destPos.Z, dt)
                 end
                 if speedSmooth <= 5 then
                     evading, lastEscapeDir, stuckTime, lastFramePos = false, nil, 0, nil
@@ -1529,7 +1570,8 @@ local function mainHeartbeat(dtRaw)
 
         -- anti-atasco: ordenamos movernos pero seguimos en el mismo sitio.
         -- ★ v8.0: se mide en SEGUNDOS (antes 6 frames = 0.1s a 60fps, 0.2s a 30, 0.04s a 144).
-        if lastFramePos and (myPos - lastFramePos).Magnitude < stepLen * 0.25 then
+        -- ★ v10.1: comparar contra el paso REAL (ya recortado por smoothApply)
+        if lastFramePos and (myPos - lastFramePos).Magnitude < math.min(stepLen, frameCap(dt)) * 0.25 then
             stuckTime = stuckTime + dt
             if stuckTime >= SMART.STUCK_TIME then
                 noclipUntil   = now + 0.6
@@ -1545,10 +1587,8 @@ local function mainHeartbeat(dtRaw)
         local destPos, finalY = resolveMove(myPos, dir * stepLen)
 
         -- escape vertical SUAVIZADO (anti-jitter en Y)
-        local vStep = computeVerticalEscape(myPos, trigger, dt, VERT.ESCAPE_V)
-        if urgency > 0 then
-            vStep = vStep + (computeVerticalEscape(myPos, trigger, dt, VERT.PANIC_V) - vStep) * urgency
-        end
+        local vNorm = verticalForceNorm(myPos, trigger)
+        local vStep = vNorm * (VERT.ESCAPE_V + (VERT.PANIC_V - VERT.ESCAPE_V) * urgency) * dt
         local vRate = (dt > 0.0001) and (vStep / dt) or 0
         vertEscapeSmooth = vertEscapeSmooth + (vRate - vertEscapeSmooth) * (1 - math.exp(-dt / 0.10))
         finalY = finalY + vertEscapeSmooth * dt
@@ -1563,8 +1603,19 @@ local function mainHeartbeat(dtRaw)
         end
 
         -- ★ v10.0: smoothApply → movimiento siempre fluido, sin saltos
-        smoothApply(root, destPos.X, finalY, destPos.Z)
-    end)
+        smoothApply(root, destPos.X, finalY, destPos.Z, dt)
+    end
+end
+
+-- ★ v10.1: cuerpo sin closure por frame; el primer error se reporta (antes se tragaba)
+local _hbWarned = false
+local function mainHeartbeat(dtRaw)
+    if not sessionAlive() then selfDestruct() return end
+    local ok, err = pcall(heartbeatBody, dtRaw)
+    if not ok and not _hbWarned then
+        _hbWarned = true
+        warn("[KEEP DISTANCE] error en heartbeat: " .. tostring(err))
+    end
 end
 
 -- ════════════ AUTO-RECONEXIÓN DE BUCLES (anti "se desactiva solo") ════════════
@@ -2569,18 +2620,64 @@ safeRebuild = function()
 end
 
 -- ════════════ MATAR INSTANCIA PREVIA (token + GUI directo + por nombre/huella) ════════════
+-- ★ v10.1: cleanup completo — sirve contra CUALQUIER versión anterior ya ejecutada.
 do
-    -- el bucle viejo ya se autodestruye al cambiar el token; aquí matamos su GUI directo
-    if _G.__KEEP_DISTANCE_GUI  then pcall(function() _G.__KEEP_DISTANCE_GUI:Destroy() end) end
+    -- 1) matar la sesión vieja al instante (v10.1+ expone destroy; las viejas mueren
+    --    solas en su próximo Heartbeat al ver que el token cambió)
+    if type(_PREV_SESSION) == "table" and _PREV_SESSION ~= SESSION
+       and type(_PREV_SESSION.destroy) == "function" then
+        pcall(_PREV_SESSION.destroy)
+    end
+
+    -- 2) GUI y anillo referenciados en _G
+    if _G.__KEEP_DISTANCE_GUI  then pcall(function() _G.__KEEP_DISTANCE_GUI:Destroy() end); _G.__KEEP_DISTANCE_GUI = nil end
     if _G.__KEEP_DISTANCE_RING then pcall(function() _G.__KEEP_DISTANCE_RING:Destroy() end); _G.__KEEP_DISTANCE_RING = nil end
-    local pg = LocalPlayer:FindFirstChild("PlayerGui")
-    if pg then
-        for _, g in ipairs(pg:GetChildren()) do
+
+    -- 3) GUIs viejas por nombre/atributo en todos los contenedores posibles
+    local function purgeGuis(container)
+        if not container then return end
+        for _, g in ipairs(container:GetChildren()) do
             if g:IsA("ScreenGui")
                and (g.Name == "KeepDistanceSmart" or g.Name == "KeepDistanceDual" or g:GetAttribute("KD")) then
                 pcall(function() g:Destroy() end)
             end
         end
+    end
+    pcall(function() purgeGuis(LocalPlayer:FindFirstChild("PlayerGui")) end)
+    pcall(function() purgeGuis(game:GetService("CoreGui")) end)
+    pcall(function() if gethui then purgeGuis(gethui()) end end)
+
+    -- 4) anillos huérfanos en Workspace
+    for _, ch in ipairs(Workspace:GetChildren()) do
+        if ch.Name == "_nxRange" or ch.Name == "_nxRangeGlow" then
+            pcall(function() ch:Destroy() end)
+        end
+    end
+
+    -- 5) highlights rojos que la versión vieja dejó en otros jugadores
+    for _, plr in ipairs(Players:GetPlayers()) do
+        local ch = plr.Character
+        if ch then
+            for _, d in ipairs(ch:GetChildren()) do
+                if d:IsA("Highlight") and d.Name == "_nxThreatHL" then
+                    pcall(function() d:Destroy() end)
+                end
+            end
+        end
+    end
+
+    -- 6) restaurar colisión de tu personaje (por si el noclip viejo quedó activo)
+    local myChar = LocalPlayer.Character
+    if myChar then
+        for _, d in ipairs(myChar:GetDescendants()) do
+            local n = d.Name
+            if d:IsA("BasePart") and (n == "HumanoidRootPart" or n == "Head" or n == "Torso"
+               or n == "UpperTorso" or n == "LowerTorso") then
+                pcall(function() d.CanCollide = true end)
+            end
+        end
+        local root = myChar:FindFirstChild("HumanoidRootPart")
+        if root then pcall(function() root.AssemblyLinearVelocity = Vector3.zero end) end
     end
 end
 
@@ -2626,4 +2723,4 @@ task.spawn(function()
     end
 end)
 
-print("KEEP DISTANCE v10.0 · MOVIMIENTO FLUIDO · max " .. SMOOTH.MAX_FRAME_DIST .. " studs/frame · escape " .. CONTACT.ESCAPE_V .. " studs/s · HARD FLOOR " .. CONTACT.HARD_R_BASE .. "-" .. CONTACT.HARD_R_MAX .. " · giro " .. SMOOTH.TURN_MAX .. "-" .. SMOOTH.TURN_PANIC .. "°/s · HIGHLIGHT ROJO · GROUND CLAMP · closing decay " .. SMOOTH.CLOSING_DECAY .. "s")
+print("KEEP DISTANCE v10.1 · MOVIMIENTO FLUIDO · max " .. SMOOTH.MAX_SPEED_CAP .. " studs/s · escape " .. CONTACT.ESCAPE_V .. " studs/s · HARD FLOOR " .. CONTACT.HARD_R_BASE .. "-" .. CONTACT.HARD_R_MAX .. " · giro " .. SMOOTH.TURN_MAX .. "-" .. SMOOTH.TURN_PANIC .. "°/s · HIGHLIGHT ROJO · GROUND CLAMP · closing decay " .. SMOOTH.CLOSING_DECAY .. "s")
